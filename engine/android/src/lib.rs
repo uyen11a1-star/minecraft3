@@ -78,7 +78,9 @@ fn scene(time: f32) -> Vec<(Mat4, Vec4)> {
 pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeInit(_env: JNIEnv, _class: JClass) {
     #[cfg(target_os = "android")]
     android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("MC3"),
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("MC3"),
     );
     std::panic::set_hook(Box::new(|info| log::error!("PANIC: {info}")));
     log::info!("MINECRAFT 3 native init, v{}", env!("CARGO_PKG_VERSION"));
