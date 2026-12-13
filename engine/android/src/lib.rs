@@ -10,18 +10,23 @@ use jni::objects::{JClass, JObject};
 use jni::sys::{jfloat, jint};
 use jni::JNIEnv;
 use renderer::Renderer;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 struct Engine {
     renderer: Renderer,
     camera: Camera,
-    touch: TouchState,
     start: Instant,
     last: Instant,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Touch state has its own lock so UI-thread touch events never wait for the render thread.
+static INPUT: LazyLock<Mutex<TouchState>> = LazyLock::new(|| Mutex::new(TouchState::default()));
+
+fn input() -> std::sync::MutexGuard<'static, TouchState> {
+    INPUT.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Engine>> {
     ENGINE.lock().unwrap_or_else(|p| p.into_inner())
@@ -73,9 +78,7 @@ fn scene(time: f32) -> Vec<(Mat4, Vec4)> {
 pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeInit(_env: JNIEnv, _class: JClass) {
     #[cfg(target_os = "android")]
     android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("MC3"),
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("MC3"),
     );
     std::panic::set_hook(Box::new(|info| log::error!("PANIC: {info}")));
     log::info!("MINECRAFT 3 native init, v{}", env!("CARGO_PKG_VERSION"));
@@ -97,7 +100,6 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceCreate
             *lock() = Some(Engine {
                 renderer,
                 camera: Camera::new(),
-                touch: TouchState::default(),
                 start: now,
                 last: now,
             });
@@ -114,8 +116,8 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceChange
     width: jint,
     _height: jint,
 ) {
+    input().set_width(width as f32);
     if let Some(e) = lock().as_mut() {
-        e.touch.set_width(width as f32);
         e.renderer.mark_resized();
     }
 }
@@ -123,6 +125,7 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceChange
 #[no_mangle]
 pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceDestroyed(_env: JNIEnv, _class: JClass) {
     *lock() = None;
+    input().cancel_all();
     log::info!("Renderer destroyed");
 }
 
@@ -137,8 +140,10 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
     let now = Instant::now();
     let dt = (now - e.last).as_secs_f32().min(0.1);
     e.last = now;
-    let look = e.touch.take_look();
-    let mv = e.touch.move_vec();
+    let (look, mv) = {
+        let mut t = input();
+        (t.take_look(), t.move_vec())
+    };
     e.camera.update(dt, mv, look);
     let vp = Camera::projection(e.renderer.aspect()) * e.camera.view();
     let cubes = scene(e.start.elapsed().as_secs_f32());
@@ -156,11 +161,10 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeTouch(
     x: jfloat,
     y: jfloat,
 ) {
-    if let Some(e) = lock().as_mut() {
-        if action == 3 {
-            e.touch.cancel_all();
-        } else {
-            e.touch.event(action, pointer_id, x, y);
-        }
+    let mut t = input();
+    if action == 3 {
+        t.cancel_all();
+    } else {
+        t.event(action, pointer_id, x, y);
     }
 }
