@@ -1,0 +1,53 @@
+name: Quality Checks
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (version pinned in rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy (host)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (Android target, compiles the Android-only code)
+        run: cargo clippy --workspace --target aarch64-linux-android -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Shader compilation (GLSL -> SPIR-V via build.rs)
+        run: cargo build -p minecraft3-android
+
+  project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Android configuration
+        run: python3 scripts/check-android-config.py
+      - name: Resource structure
+        run: |
+          for f in engine/android/shaders/cube.vert engine/android/shaders/cube.frag \
+                   app/src/main/AndroidManifest.xml settings.gradle.kts rust-toolchain.toml Cargo.lock; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          echo "structure OK"
+      - name: No secrets committed
+        run: |
+          if git ls-files | grep -Ei '\.(jks|keystore|p12)$'; then
+            echo "::error::signing key committed"; exit 1
+          fi

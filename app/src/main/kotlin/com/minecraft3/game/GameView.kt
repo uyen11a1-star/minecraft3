@@ -1,0 +1,77 @@
+package com.minecraft3.game
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+
+/** SurfaceView that owns the render thread and forwards surface/touch events to Rust. */
+@SuppressLint("ViewConstructor")
+class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
+    private var thread: RenderThread? = null
+
+    init {
+        holder.addCallback(this)
+    }
+
+    override fun surfaceCreated(h: SurfaceHolder) {
+        NativeBridge.surfaceCreated(h.surface)
+    }
+
+    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+        NativeBridge.surfaceChanged(width, height)
+        startThread()
+    }
+
+    override fun surfaceDestroyed(h: SurfaceHolder) {
+        stopThread()
+        NativeBridge.surfaceDestroyed()
+    }
+
+    fun onResumeView() {
+        if (holder.surface.isValid) startThread()
+    }
+
+    fun onPauseView() = stopThread()
+
+    @Synchronized private fun startThread() {
+        if (thread?.isAlive == true) return
+        thread = RenderThread().also { it.start() }
+    }
+
+    @Synchronized private fun stopThread() {
+        thread?.let {
+            it.running = false
+            it.join()
+        }
+        thread = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        // Native codes: 0 = down, 1 = move, 2 = up, 3 = cancel all.
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = e.actionIndex
+                NativeBridge.touch(0, e.getPointerId(i), e.getX(i), e.getY(i))
+            }
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                NativeBridge.touch(1, e.getPointerId(i), e.getX(i), e.getY(i))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val i = e.actionIndex
+                NativeBridge.touch(2, e.getPointerId(i), e.getX(i), e.getY(i))
+            }
+            MotionEvent.ACTION_CANCEL -> NativeBridge.touch(3, 0, 0f, 0f)
+        }
+        return true
+    }
+
+    private class RenderThread : Thread("mc3-render") {
+        @Volatile var running = true
+        override fun run() {
+            while (running) NativeBridge.frame()
+        }
+    }
+}
