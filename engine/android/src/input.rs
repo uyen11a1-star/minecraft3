@@ -37,7 +37,14 @@ impl TouchState {
         match action {
             ACTION_DOWN => {
                 let role = if p.x < self.width * 0.5 { Role::Move } else { Role::Look };
-                self.pointers.insert(id, Pointer { role, start: p, last: p });
+                self.pointers.insert(
+                    id,
+                    Pointer {
+                        role,
+                        start: p,
+                        last: p,
+                    },
+                );
             }
             ACTION_MOVE => {
                 if let Some(ptr) = self.pointers.get_mut(&id) {

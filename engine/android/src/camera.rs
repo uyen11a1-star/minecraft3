@@ -9,7 +9,11 @@ pub struct Camera {
 
 impl Camera {
     pub fn new() -> Self {
-        Self { pos: Vec3::new(0.0, 1.5, 8.0), yaw: 0.0, pitch: -0.1 }
+        Self {
+            pos: Vec3::new(0.0, 1.5, 8.0),
+            yaw: 0.0,
+            pitch: -0.1,
+        }
     }
 
     pub fn forward(&self) -> Vec3 {
