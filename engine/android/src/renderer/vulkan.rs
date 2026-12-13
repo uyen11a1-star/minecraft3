@@ -295,6 +295,7 @@ impl Renderer {
             let instance = entry.create_instance(&ici, None).ctx("create_instance")?;
 
             let android_loader = khr::android_surface::Instance::new(&entry, &instance);
+            #[allow(clippy::field_reassign_with_default)]
             let mut sci = vk::AndroidSurfaceCreateInfoKHR::default();
             sci.window = window as *mut _;
             let surface = android_loader

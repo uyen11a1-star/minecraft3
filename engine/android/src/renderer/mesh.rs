@@ -9,7 +9,8 @@ pub struct Vertex {
 /// Unit cube centered at the origin, 24 vertices (per-face shading) and 36 indices.
 pub fn unit_cube() -> (Vec<Vertex>, Vec<u16>) {
     // (normal, u axis, v axis, face color)
-    let faces: [([f32; 3], [f32; 3], [f32; 3], [f32; 3]); 6] = [
+    type Face = ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+    let faces: [Face; 6] = [
         ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.80, 0.80, 0.80]),
         ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.70, 0.70, 0.70]),
         ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.60, 0.60, 0.60]),
