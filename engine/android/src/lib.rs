@@ -10,6 +10,7 @@ use jni::objects::{JClass, JObject};
 use jni::sys::{jfloat, jint};
 use jni::JNIEnv;
 use renderer::Renderer;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -21,6 +22,9 @@ struct Engine {
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Look sensitivity multiplier (f32 bits), set from the Kotlin settings screen.
+static LOOK_SENS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
+
 /// Touch state has its own lock so UI-thread touch events never wait for the render thread.
 static INPUT: LazyLock<Mutex<TouchState>> = LazyLock::new(|| Mutex::new(TouchState::default()));
 
@@ -146,7 +150,8 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
         let mut t = input();
         (t.take_look(), t.move_vec())
     };
-    e.camera.update(dt, mv, look);
+    let sens = f32::from_bits(LOOK_SENS.load(Ordering::Relaxed));
+    e.camera.update(dt, mv, look * sens);
     let vp = Camera::projection(e.renderer.aspect()) * e.camera.view();
     let cubes = scene(e.start.elapsed().as_secs_f32());
     if let Err(err) = e.renderer.render(vp, &cubes) {
@@ -169,4 +174,14 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeTouch(
     } else {
         t.event(action, pointer_id, x, y);
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSetSensitivity(
+    _env: JNIEnv,
+    _class: JClass,
+    value: jfloat,
+) {
+    // Clamp so a bad value can never make the camera uncontrollable.
+    LOOK_SENS.store(value.clamp(0.1, 3.0).to_bits(), Ordering::Relaxed);
 }

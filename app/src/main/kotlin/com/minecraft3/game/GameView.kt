@@ -11,6 +11,10 @@ import android.view.SurfaceView
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var thread: RenderThread? = null
 
+    /** Frames per second measured on the render thread (updated about twice a second). */
+    @Volatile var fps = 0
+        private set
+
     init {
         holder.addCallback(this)
     }
@@ -37,7 +41,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
 
     @Synchronized private fun startThread() {
         if (thread?.isAlive == true) return
-        thread = RenderThread().also { it.start() }
+        thread = RenderThread { fps = it }.also { it.start() }
     }
 
     @Synchronized private fun stopThread() {
@@ -68,10 +72,21 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
         return true
     }
 
-    private class RenderThread : Thread("mc3-render") {
+    private class RenderThread(private val onFps: (Int) -> Unit) : Thread("mc3-render") {
         @Volatile var running = true
         override fun run() {
-            while (running) NativeBridge.frame()
+            var frames = 0
+            var t0 = System.nanoTime()
+            while (running) {
+                NativeBridge.frame()
+                frames++
+                val now = System.nanoTime()
+                if (now - t0 >= 500_000_000L) {
+                    onFps((frames * 1_000_000_000L / (now - t0)).toInt())
+                    frames = 0
+                    t0 = now
+                }
+            }
         }
     }
 }
