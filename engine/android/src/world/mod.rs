@@ -16,7 +16,7 @@ pub const EYE_HEIGHT: f32 = 1.7;
 
 /// Where finished meshes go. Implemented by the renderer; tests use a mock.
 pub trait MeshSink {
-    fn upload(&mut self, verts: &[Vertex], indices: &[u32]) -> Result<MeshId, String>;
+    fn upload(&mut self, verts: &[Vertex], indices: &[u32], water: &[u32]) -> Result<MeshId, String>;
     fn retire(&mut self, id: MeshId);
 }
 
@@ -150,7 +150,7 @@ impl World {
         let id = if mesh.verts.is_empty() {
             None
         } else {
-            match sink.upload(&mesh.verts, &mesh.indices) {
+            match sink.upload(&mesh.verts, &mesh.indices, &mesh.water_indices) {
                 Ok(id) => Some(id),
                 Err(e) => {
                     log::error!("chunk {key:?} upload failed: {e}");
@@ -188,8 +188,9 @@ mod tests {
     }
 
     impl MeshSink for Mock {
-        fn upload(&mut self, verts: &[Vertex], indices: &[u32]) -> Result<MeshId, String> {
-            assert!(!verts.is_empty() && !indices.is_empty());
+        fn upload(&mut self, verts: &[Vertex], indices: &[u32], water: &[u32]) -> Result<MeshId, String> {
+            assert!(!verts.is_empty());
+            assert!(!indices.is_empty() || !water.is_empty());
             self.uploads += 1;
             self.next += 1;
             Ok(MeshId(self.next))

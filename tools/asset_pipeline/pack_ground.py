@@ -28,6 +28,7 @@ ATLAS_W = 1024
 GRASS_SIZE = 1024
 ROW1_Y = GRASS_SIZE          # 128x64 block sheets
 ROW2_Y = ROW1_Y + 64         # small generated tiles
+WATER_X = 768                # 8x2 grid of 32x32 water frames next to the six 128x64 block sheets
 ATLAS_H = ROW2_Y + 32
 
 
@@ -161,9 +162,12 @@ def main():
         blocks[key] = block_face_uvs(text(z, obj), (x, ROW1_Y), im.size)
         x += 128
 
-    water = opaque(image("bo_cat_nuoc", "nuoc.png"))
-    atlas.paste(water, (0, ROW2_Y))
-    blocks["water"] = block_face_uvs(text("bo_cat_nuoc", "nuoc_day.obj"), (0, ROW2_Y), water.size)
+    # water: 16 animation frames (32x512 strip) laid out as an 8x2 grid; frame 0 is the static texture the model UVs point at
+    strip = image("bo_cat_nuoc", "nuoc_16frame.png").convert("RGBA")
+    assert strip.size == (32, 512), strip.size
+    for k in range(16):
+        atlas.paste(strip.crop((0, 32 * k, 32, 32 * k + 32)), (WATER_X + (k % 8) * 32, ROW1_Y + (k // 8) * 32))
+    blocks["water"] = block_face_uvs(text("bo_cat_nuoc", "nuoc_day.obj"), (WATER_X, ROW1_Y), (32, 32))
     atlas.paste(make_stone(), (32, ROW2_Y))
     blocks["stone"] = flat_face_uvs(32, ROW2_Y, 32, 32)
     atlas.paste(make_grass_top(), (64, ROW2_Y))
@@ -195,7 +199,9 @@ def main():
          "#[rustfmt::skip]", 'pub const ATLAS_RGBA: &[u8] = include_bytes!("../assets/ground_atlas.rgba");',
          "const _: () = assert!(ATLAS_RGBA.len() == (ATLAS_W * ATLAS_H * 4) as usize);", "",
          "/// UV of each corner of each face: `[face][corner] = [u, v]` (corner order matches the mesher).",
-         "pub type FaceUv = [[[f32; 2]; 4]; 6];", ""]
+         "pub type FaceUv = [[[f32; 2]; 4]; 6];", "",
+         "/// UV size of one 32x32 water animation frame (frames are an 8x2 grid starting at the water block UVs).",
+         "pub const WATER_FRAME_UV: [f32; 2] = [32.0 / ATLAS_W as f32, 32.0 / ATLAS_H as f32];", ""]
     o += ["#[rustfmt::skip]", "pub static DIRT: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("dirt_1", "dirt_2", "dirt_3")) + "];", ""]
     o += ["#[rustfmt::skip]", "pub static SAND: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("sand_yellow", "sand_white", "sand_shell")) + "];", ""]
     for name, key in (("WATER", "water"), ("STONE", "stone"), ("GRASS_TOP", "grass_top"), ("WHITE", "white")):

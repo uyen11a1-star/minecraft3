@@ -9,7 +9,12 @@ use std::{env, fs, path::Path};
 fn main() {
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     println!("cargo:rerun-if-changed=shaders");
-    for (name, stage) in [("cube.vert", ShaderStage::Vertex), ("cube.frag", ShaderStage::Fragment)] {
+    for (name, stage) in [
+        ("cube.vert", ShaderStage::Vertex),
+        ("cube.frag", ShaderStage::Fragment),
+        ("water.vert", ShaderStage::Vertex),
+        ("water.frag", ShaderStage::Fragment),
+    ] {
         let path = Path::new("shaders").join(name);
         let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
         let module = glsl::Frontend::default()

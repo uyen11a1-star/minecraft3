@@ -16,12 +16,17 @@ pub struct Neighbors<'a> {
 #[derive(Default)]
 pub struct ChunkMesh {
     pub verts: Vec<Vertex>,
+    /// Opaque triangles.
     pub indices: Vec<u32>,
+    /// Water triangles, drawn in a separate translucent pass.
+    pub water_indices: Vec<u32>,
 }
 
 struct View<'a> {
     c: &'a Chunk,
     nb: &'a Neighbors<'a>,
+    /// Highest solid y in this chunk and its four neighbours (ends sun rays early).
+    top: i32,
 }
 
 impl View<'_> {
@@ -72,6 +77,33 @@ const FACES: [FaceDef; 6] = [
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
 const AO: [f32; 4] = [0.50, 0.68, 0.84, 1.00];
 
+/// Height of a water surface inside its block; the water vertex shader waves the lowered vertices.
+const WATER_LEVEL: f32 = 0.9;
+/// Fixed sun (normalised) and how dark a vertex gets when blocks stand between it and the sun.
+const SUN_DIR: [f32; 3] = [0.458, 0.814, 0.356];
+const SHADOW: f32 = 0.55;
+const SUN_STEPS: usize = 24;
+const SUN_STEP: f32 = 0.6;
+
+/// 1.0 if the chunk-local point `q` can see the sun, `SHADOW` if a block is in the way (trees, hills, overhangs).
+fn sun_light(v: &View, q: [f32; 3]) -> f32 {
+    let mut p = q;
+    for _ in 0..SUN_STEPS {
+        p[0] += SUN_DIR[0] * SUN_STEP;
+        p[1] += SUN_DIR[1] * SUN_STEP;
+        p[2] += SUN_DIR[2] * SUN_STEP;
+        if p[1] >= (v.top + 2) as f32 {
+            return 1.0;
+        }
+        if v.get(p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32)
+            .is_opaque()
+        {
+            return SHADOW;
+        }
+    }
+    1.0
+}
+
 /// Share of grass blocks that carry a grass/flower tuft.
 const TUFT_CHANCE: f32 = 0.30;
 
@@ -100,7 +132,7 @@ fn block_uv(block: Block, face: Face, wx: i32, wy: i32, wz: i32) -> &'static Fac
 }
 
 /// Adds one grass/flower card on top of the grass block at `p` (chunk-local), if this column gets one.
-fn add_tuft(mesh: &mut ChunkMesh, p: [i32; 3], wx: i32, wz: i32) {
+fn add_tuft(mesh: &mut ChunkMesh, view: &View, p: [i32; 3], wx: i32, wz: i32) {
     let r = |salt: u32| rand01(hash2(wx, wz, salt));
     if r(0x7A57) >= TUFT_CHANCE {
         return;
@@ -112,7 +144,7 @@ fn add_tuft(mesh: &mut ChunkMesh, p: [i32; 3], wx: i32, wz: i32) {
         p[0] as f32 + 0.5 + r(0x11) * 0.5 - 0.25,
         p[2] as f32 + 0.5 + r(0x22) * 0.5 - 0.25,
     );
-    let shade = 0.88 + 0.12 * r(0x33);
+    let shade = (0.88 + 0.12 * r(0x33)) * sun_light(view, [cx, p[1] as f32 + 1.1, cz]);
     let base = mesh.verts.len() as u32;
     for (v, uv) in tuft.verts {
         let (x, z) = (v[0] * scale, v[2] * scale);
@@ -148,10 +180,20 @@ fn vertex_ao(v: &View, p: [i32; 3], n: [i32; 3], u: [i32; 3], w: [i32; 3], su: i
 
 /// Builds the mesh of chunk (cx, cz). Vertex positions are chunk-local; the renderer translates by the chunk origin.
 pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
-    let view = View { c: chunk, nb };
+    let top = [chunk, nb.nx, nb.px, nb.nz, nb.pz]
+        .iter()
+        .map(|c| c.top())
+        .max()
+        .unwrap_or(0);
+    let view = View {
+        c: chunk,
+        nb,
+        top: top as i32,
+    };
     let mut mesh = ChunkMesh {
         verts: Vec::with_capacity(4096),
         indices: Vec::with_capacity(6144),
+        water_indices: Vec::new(),
     };
     let (ox, oz) = (cx * CS as i32, cz * CS as i32);
     for y in 0..=chunk.top() {
@@ -163,6 +205,7 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                 }
                 let p = [x as i32, y as i32, z as i32];
                 let var = 0.88 + 0.12 * rand01(hash2(ox + p[0] * 7 + p[1] * 131, oz + p[2] * 13 + p[1] * 17, 0xC0FFEE));
+                let water_top_open = block == Block::Water && view.get(p[0], p[1] + 1, p[2]) != Block::Water;
                 let tint_base = match block {
                     Block::Log | Block::Leaves => Some(block),
                     _ => None,
@@ -186,7 +229,24 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                             *slot = p[k] as f32 + 0.5 + 0.5 * (n[k] + u[k] * su + w[k] * sv) as f32;
                         }
                         let src = tint_base.map_or([1.0; 3], |b| b.color(face));
-                        let k = shade * AO[ao[i]] * var;
+                        if water_top_open && pos[1] > p[1] as f32 + 0.99 {
+                            pos[1] = p[1] as f32 + WATER_LEVEL;
+                        }
+                        let sun_facing =
+                            n[0] as f32 * SUN_DIR[0] + n[1] as f32 * SUN_DIR[1] + n[2] as f32 * SUN_DIR[2] > 0.05;
+                        let lit = if block != Block::Water && sun_facing {
+                            sun_light(
+                                &view,
+                                [
+                                    pos[0] + n[0] as f32 * 0.1,
+                                    pos[1] + n[1] as f32 * 0.1,
+                                    pos[2] + n[2] as f32 * 0.1,
+                                ],
+                            )
+                        } else {
+                            1.0
+                        };
+                        let k = shade * AO[ao[i]] * var * lit;
                         mesh.verts.push(Vertex {
                             pos,
                             color: [src[0] * k, src[1] * k, src[2] * k],
@@ -199,10 +259,15 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                     } else {
                         [1, 2, 3, 1, 3, 0]
                     };
-                    mesh.indices.extend(q.iter().map(|i| base + i));
+                    let target = if block == Block::Water {
+                        &mut mesh.water_indices
+                    } else {
+                        &mut mesh.indices
+                    };
+                    target.extend(q.iter().map(|i| base + i));
                 }
                 if block == Block::Grass && view.get(p[0], p[1] + 1, p[2]) == Block::Air {
-                    add_tuft(&mut mesh, p, ox + p[0], oz + p[2]);
+                    add_tuft(&mut mesh, &view, p, ox + p[0], oz + p[2]);
                 }
             }
         }
@@ -360,5 +425,53 @@ mod tests {
         for f in assets::DIRT.iter().chain(assets::SAND.iter()) {
             assert!(f.iter().flatten().flatten().all(|t| (0.0..=1.0).contains(t)));
         }
+    }
+
+    #[test]
+    fn water_goes_to_its_own_index_list_and_is_lowered() {
+        let mut c = Chunk::new();
+        c.set(5, 5, 5, Block::Water);
+        c.recompute_top();
+        let e = Chunk::new();
+        let m = build_with(
+            &c,
+            &Neighbors {
+                nx: &e,
+                px: &e,
+                nz: &e,
+                pz: &e,
+            },
+        );
+        assert!(m.indices.is_empty());
+        assert_eq!(m.water_indices.len(), 36);
+        let highest = m.verts.iter().map(|v| v.pos[1]).fold(0.0f32, f32::max);
+        assert!((highest - 5.9).abs() < 1e-4, "{highest}");
+    }
+
+    #[test]
+    fn blocks_in_the_way_of_the_sun_darken_vertices() {
+        let e = Chunk::new();
+        let nb = Neighbors {
+            nx: &e,
+            px: &e,
+            nz: &e,
+            pz: &e,
+        };
+        let mut open = Chunk::new();
+        open.set(8, 5, 8, Block::Stone);
+        open.recompute_top();
+        let mut covered = Chunk::new();
+        covered.set(8, 5, 8, Block::Stone);
+        for x in 6..11 {
+            for z in 6..11 {
+                covered.set(x, 8, z, Block::Stone);
+            }
+        }
+        covered.recompute_top();
+        // The stone is the first block meshed; its top face is the third face (vertices 8..12).
+        let brightest_top = |m: &ChunkMesh| m.verts[8..12].iter().map(|v| v.color[0]).fold(0.0f32, f32::max);
+        let lit = brightest_top(&build_with(&open, &nb));
+        let shaded = brightest_top(&build_with(&covered, &nb));
+        assert!(shaded < lit * 0.7, "lit {lit} shaded {shaded}");
     }
 }

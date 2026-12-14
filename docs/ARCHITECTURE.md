@@ -29,3 +29,11 @@ in release, cull mode off until real meshes exist. Planned: chunk meshing (M02),
 - Per-block variants are picked by hash (dirt) or low-frequency noise (sand clumps). Grass blocks carry a tuft card on top
   with 30% chance. Logs and leaves are tinted white-tile blocks until their models are converted.
 
+## Water and shadows (M02c)
+- A chunk mesh holds opaque indices followed by water indices in one buffer. Pass 1 draws opaque with `cube.*`, pass 2 draws water
+  with `water.*` (alpha blending, depth test without writes).
+- Push constants (112 bytes, vertex+fragment): mvp, tint, (time, chunk origin x, chunk origin z), water frame UV size.
+- Water frames are an 8x2 grid in the atlas starting at the water block UVs; `water.frag` offsets UVs by the current frame.
+- Shadows: per vertex, a 24-step ray toward the fixed sun through the voxel grid (own chunk + 4 neighbours). Shadowed vertices
+  are multiplied by 0.55. Cost is paid once at meshing time, nothing per frame.
+

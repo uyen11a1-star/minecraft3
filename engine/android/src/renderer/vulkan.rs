@@ -8,6 +8,7 @@ use glam::{Mat4, Vec3, Vec4};
 use std::any::Any;
 use std::ffi::c_void;
 use std::io::Cursor;
+use std::time::Instant;
 
 type Res<T> = Result<T, String>;
 
@@ -21,7 +22,7 @@ impl<T> Ctx<T> for Result<T, vk::Result> {
 }
 
 const FRAMES: usize = 2;
-const PUSH_SIZE: u32 = 80; // mat4 (64) + vec4 (16)
+const PUSH_SIZE: u32 = 112; // mat4 + tint + params + params2 (see shaders/*.vert)
 
 struct Core {
     instance: ash::Instance,
@@ -44,6 +45,8 @@ struct MeshSlot {
     mem: vk::DeviceMemory,
     index_offset: u64,
     index_count: u32,
+    water_offset: u64,
+    water_count: u32,
 }
 
 fn destroy_slot(core: &Core, slot: MeshSlot) {
@@ -197,6 +200,34 @@ fn create_atlas(core: &Core, pool: vk::CommandPool) -> Res<(vk::Image, vk::Devic
     }
 }
 
+/// Push constants shared by all pipelines: mvp, tint, (time, chunk origin x/z), water frame UV size.
+fn push_draw_constants(
+    dev: &ash::Device,
+    cb: vk::CommandBuffer,
+    layout: vk::PipelineLayout,
+    view_proj: Mat4,
+    origin: Vec3,
+    time: f32,
+) {
+    let [fu, fv] = assets::WATER_FRAME_UV;
+    let mut pc = [0f32; 28];
+    pc[..16].copy_from_slice(&(view_proj * Mat4::from_translation(origin)).to_cols_array());
+    pc[16..20].copy_from_slice(&Vec4::ONE.to_array());
+    pc[20..24].copy_from_slice(&[time, origin.x, origin.z, 0.0]);
+    pc[24..28].copy_from_slice(&[fu, fv, 0.0, 0.0]);
+    // SAFETY: `pc` is plain f32 data and PUSH_SIZE equals its size in bytes.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(pc.as_ptr() as *const u8, PUSH_SIZE as usize);
+        dev.cmd_push_constants(
+            cb,
+            layout,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            0,
+            bytes,
+        );
+    }
+}
+
 /// Frees retired meshes once the frames that could still be reading them have finished.
 fn reap(core: &Core, retired: &mut Vec<(u8, MeshSlot)>) {
     let mut i = 0;
@@ -229,6 +260,8 @@ pub struct Renderer {
     format: vk::Format,
     render_pass: vk::RenderPass,
     pipeline_layout: vk::PipelineLayout,
+    water_pipeline: vk::Pipeline,
+    start: Instant,
     pipeline: vk::Pipeline,
     cmd_pool: vk::CommandPool,
     cmd_bufs: Vec<vk::CommandBuffer>,
@@ -674,7 +707,7 @@ impl Renderer {
             let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
             let push = [vk::PushConstantRange {
-                stage_flags: vk::ShaderStageFlags::VERTEX,
+                stage_flags: vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                 offset: 0,
                 size: PUSH_SIZE,
             }];
@@ -707,25 +740,80 @@ impl Renderer {
                     None,
                 )
                 .ctx("pipeline layout")?;
-            let pci = [vk::GraphicsPipelineCreateInfo::default()
-                .stages(&shader_stages)
-                .vertex_input_state(&vin)
-                .input_assembly_state(&ia)
-                .viewport_state(&vp)
-                .rasterization_state(&rs)
-                .multisample_state(&ms)
-                .depth_stencil_state(&ds)
-                .color_blend_state(&blend)
-                .dynamic_state(&dynamic)
-                .layout(pipeline_layout)
-                .render_pass(render_pass)
-                .subpass(0)];
-            let pipeline = core
+            // Water: same layout and vertex format, wave vertex shader, alpha blending, no depth writes.
+            let wvs_code = ash::util::read_spv(&mut Cursor::new(
+                &include_bytes!(concat!(env!("OUT_DIR"), "/water.vert.spv"))[..],
+            ))
+            .map_err(|e| format!("water vert spv: {e}"))?;
+            let wfs_code = ash::util::read_spv(&mut Cursor::new(
+                &include_bytes!(concat!(env!("OUT_DIR"), "/water.frag.spv"))[..],
+            ))
+            .map_err(|e| format!("water frag spv: {e}"))?;
+            let wvs = core
+                .device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&wvs_code), None)
+                .ctx("water vert module")?;
+            let wfs = core
+                .device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&wfs_code), None)
+                .ctx("water frag module")?;
+            let water_stages = [
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::VERTEX)
+                    .module(wvs)
+                    .name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::FRAGMENT)
+                    .module(wfs)
+                    .name(c"main"),
+            ];
+            let ds_water = ds.depth_write_enable(false);
+            let water_att = [vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
+                .alpha_blend_op(vk::BlendOp::ADD)
+                .color_write_mask(vk::ColorComponentFlags::RGBA)];
+            let water_blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&water_att);
+            let pci = [
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&shader_stages)
+                    .vertex_input_state(&vin)
+                    .input_assembly_state(&ia)
+                    .viewport_state(&vp)
+                    .rasterization_state(&rs)
+                    .multisample_state(&ms)
+                    .depth_stencil_state(&ds)
+                    .color_blend_state(&blend)
+                    .dynamic_state(&dynamic)
+                    .layout(pipeline_layout)
+                    .render_pass(render_pass)
+                    .subpass(0),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&water_stages)
+                    .vertex_input_state(&vin)
+                    .input_assembly_state(&ia)
+                    .viewport_state(&vp)
+                    .rasterization_state(&rs)
+                    .multisample_state(&ms)
+                    .depth_stencil_state(&ds_water)
+                    .color_blend_state(&water_blend)
+                    .dynamic_state(&dynamic)
+                    .layout(pipeline_layout)
+                    .render_pass(render_pass)
+                    .subpass(0),
+            ];
+            let pipelines = core
                 .device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &pci, None)
-                .map_err(|(_, e)| format!("create_graphics_pipelines: {e:?}"))?[0];
-            core.device.destroy_shader_module(vs, None);
-            core.device.destroy_shader_module(fs, None);
+                .map_err(|(_, e)| format!("create_graphics_pipelines: {e:?}"))?;
+            let (pipeline, water_pipeline) = (pipelines[0], pipelines[1]);
+            for m in [vs, fs, wvs, wfs] {
+                core.device.destroy_shader_module(m, None);
+            }
 
             // Commands + sync.
             let cmd_pool = core
@@ -838,6 +926,8 @@ impl Renderer {
                 format,
                 render_pass,
                 pipeline_layout,
+                water_pipeline,
+                start: Instant::now(),
                 pipeline,
                 cmd_pool,
                 cmd_bufs,
@@ -887,13 +977,18 @@ impl Renderer {
     }
 
     /// Stores a mesh (vertices then u32 indices in a single buffer) and returns its handle.
-    fn upload_mesh(&mut self, verts: &[Vertex], indices: &[u32]) -> Res<MeshId> {
-        let (vb, ib) = (std::mem::size_of_val(verts), std::mem::size_of_val(indices));
-        let mut bytes: Vec<u8> = Vec::with_capacity(vb + ib);
+    fn upload_mesh(&mut self, verts: &[Vertex], indices: &[u32], water: &[u32]) -> Res<MeshId> {
+        let (vb, ib, wb) = (
+            std::mem::size_of_val(verts),
+            std::mem::size_of_val(indices),
+            std::mem::size_of_val(water),
+        );
+        let mut bytes: Vec<u8> = Vec::with_capacity(vb + ib + wb);
         // SAFETY: Vertex is repr(C) with six f32 and no padding; u32 is plain data.
         unsafe {
             bytes.extend_from_slice(std::slice::from_raw_parts(verts.as_ptr() as *const u8, vb));
             bytes.extend_from_slice(std::slice::from_raw_parts(indices.as_ptr() as *const u8, ib));
+            bytes.extend_from_slice(std::slice::from_raw_parts(water.as_ptr() as *const u8, wb));
         }
         let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
         let (buf, mem) = make_buffer(&self.core, &bytes, usage)?;
@@ -902,6 +997,8 @@ impl Renderer {
             mem,
             index_offset: vb as u64,
             index_count: indices.len() as u32,
+            water_offset: (vb + ib) as u64,
+            water_count: water.len() as u32,
         };
         let i = match self.free_slots.pop() {
             Some(i) => {
@@ -1010,18 +1107,32 @@ impl Renderer {
                     extent: swap.extent,
                 }],
             );
+            let time = self.start.elapsed().as_secs_f32();
             for &(id, origin) in draws {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
                     continue;
                 };
+                if m.index_count == 0 {
+                    continue;
+                }
                 dev.cmd_bind_vertex_buffers(cb, 0, &[m.buf], &[0]);
                 dev.cmd_bind_index_buffer(cb, m.buf, m.index_offset, vk::IndexType::UINT32);
-                let mut pc = [0f32; 20];
-                pc[..16].copy_from_slice(&(view_proj * Mat4::from_translation(origin)).to_cols_array());
-                pc[16..].copy_from_slice(&Vec4::ONE.to_array());
-                let bytes = std::slice::from_raw_parts(pc.as_ptr() as *const u8, PUSH_SIZE as usize);
-                dev.cmd_push_constants(cb, self.pipeline_layout, vk::ShaderStageFlags::VERTEX, 0, bytes);
+                push_draw_constants(dev, cb, self.pipeline_layout, view_proj, origin, time);
                 dev.cmd_draw_indexed(cb, m.index_count, 1, 0, 0, 0);
+            }
+            // Translucent water last, over everything opaque.
+            dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.water_pipeline);
+            for &(id, origin) in draws {
+                let Some(Some(m)) = self.meshes.get(id.0) else {
+                    continue;
+                };
+                if m.water_count == 0 {
+                    continue;
+                }
+                dev.cmd_bind_vertex_buffers(cb, 0, &[m.buf], &[0]);
+                dev.cmd_bind_index_buffer(cb, m.buf, m.water_offset, vk::IndexType::UINT32);
+                push_draw_constants(dev, cb, self.pipeline_layout, view_proj, origin, time);
+                dev.cmd_draw_indexed(cb, m.water_count, 1, 0, 0, 0);
             }
             dev.cmd_end_render_pass(cb);
             dev.end_command_buffer(cb).ctx("end cb")?;
@@ -1081,6 +1192,7 @@ impl Drop for Renderer {
                 destroy_slot(&self.core, slot);
             }
             self.core.device.destroy_pipeline(self.pipeline, None);
+            self.core.device.destroy_pipeline(self.water_pipeline, None);
             self.core.device.destroy_pipeline_layout(self.pipeline_layout, None);
             self.core.device.destroy_descriptor_pool(self.desc_pool, None);
             self.core.device.destroy_descriptor_set_layout(self.set_layout, None);
@@ -1097,8 +1209,8 @@ impl Drop for Renderer {
 }
 
 impl crate::world::MeshSink for Renderer {
-    fn upload(&mut self, verts: &[Vertex], indices: &[u32]) -> Result<MeshId, String> {
-        self.upload_mesh(verts, indices)
+    fn upload(&mut self, verts: &[Vertex], indices: &[u32], water: &[u32]) -> Result<MeshId, String> {
+        self.upload_mesh(verts, indices, water)
     }
 
     fn retire(&mut self, id: MeshId) {
