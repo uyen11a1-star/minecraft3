@@ -40,7 +40,7 @@ impl Camera {
 
     /// Vulkan-correct projection (depth 0..1, Y flipped).
     pub fn projection(aspect: f32) -> Mat4 {
-        let mut p = Mat4::perspective_rh(70f32.to_radians(), aspect, 0.05, 200.0);
+        let mut p = Mat4::perspective_rh(70f32.to_radians(), aspect, 0.1, 200.0);
         p.y_axis.y *= -1.0;
         p
     }

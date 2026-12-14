@@ -2,9 +2,9 @@
 mod camera;
 mod input;
 mod renderer;
+mod world;
 
 use camera::Camera;
-use glam::{Mat4, Vec3, Vec4};
 use input::TouchState;
 use jni::objects::{JClass, JObject};
 use jni::sys::{jfloat, jint};
@@ -12,14 +12,20 @@ use jni::JNIEnv;
 use renderer::Renderer;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use world::{World, EYE_HEIGHT};
 
 struct Engine {
     renderer: Renderer,
     camera: Camera,
-    start: Instant,
+    world: World,
     last: Instant,
 }
+
+/// Seed of the test world, chunk streaming radius (in chunks) and per-frame time budget for streaming.
+const WORLD_SEED: u32 = 0x2026_1214;
+const VIEW_RADIUS: i32 = 6;
+const STREAM_BUDGET: Duration = Duration::from_millis(4);
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 /// Look sensitivity multiplier (f32 bits), set from the Kotlin settings screen.
@@ -54,30 +60,6 @@ fn acquire_window(_env: &JNIEnv, _surface: &JObject) -> Option<(*mut std::ffi::c
     None // Host builds exist only for fmt/clippy/tests.
 }
 
-fn scene(time: f32) -> Vec<(Mat4, Vec4)> {
-    let mut cubes = vec![(
-        Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)) * Mat4::from_scale(Vec3::new(40.0, 0.2, 40.0)),
-        Vec4::new(0.35, 0.75, 0.35, 1.0),
-    )];
-    for x in -3i32..=3 {
-        for z in -3i32..=3 {
-            if (x + z) % 2 != 0 {
-                continue;
-            }
-            let pos = Vec3::new(x as f32 * 2.5, 0.0, z as f32 * 2.5 - 2.0);
-            let model = Mat4::from_translation(pos) * Mat4::from_rotation_y(time * 0.6 + (x * z) as f32);
-            let tint = Vec4::new(
-                0.55 + 0.15 * (x.rem_euclid(3)) as f32,
-                0.55 + 0.15 * (z.rem_euclid(3)) as f32,
-                0.9 - 0.1 * ((x + z).rem_euclid(4)) as f32,
-                1.0,
-            );
-            cubes.push((model, tint));
-        }
-    }
-    cubes
-}
-
 #[no_mangle]
 pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeInit(_env: JNIEnv, _class: JClass) {
     #[cfg(target_os = "android")]
@@ -102,12 +84,14 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceCreate
     };
     match Renderer::new(ptr, owner) {
         Ok(renderer) => {
-            let now = Instant::now();
+            let world = World::new(WORLD_SEED, VIEW_RADIUS);
+            let mut camera = Camera::new();
+            camera.pos = world.spawn_point();
             *lock() = Some(Engine {
                 renderer,
-                camera: Camera::new(),
-                start: now,
-                last: now,
+                camera,
+                world,
+                last: Instant::now(),
             });
             log::info!("Vulkan renderer created");
         }
@@ -152,9 +136,13 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
     };
     let sens = f32::from_bits(LOOK_SENS.load(Ordering::Relaxed));
     e.camera.update(dt, mv, look * sens);
+    // No physics yet: the eye glides over the terrain surface.
+    let ground = e.world.ground_height(e.camera.pos.x, e.camera.pos.z) + EYE_HEIGHT;
+    e.camera.pos.y += (ground - e.camera.pos.y) * (1.0 - (-12.0 * dt).exp());
+    e.world.update(e.camera.pos, STREAM_BUDGET, &mut e.renderer);
     let vp = Camera::projection(e.renderer.aspect()) * e.camera.view();
-    let cubes = scene(e.start.elapsed().as_secs_f32());
-    if let Err(err) = e.renderer.render(vp, &cubes) {
+    let draws = e.world.visible(vp);
+    if let Err(err) = e.renderer.render(vp, &draws) {
         log::error!("render error: {err}");
     }
 }

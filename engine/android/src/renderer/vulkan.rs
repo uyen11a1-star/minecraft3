@@ -1,9 +1,9 @@
 //! Vulkan backend (ash). Milestone 01: swapchain, depth, render pass, one pipeline,
 //! cube mesh drawn with push constants, 2 frames in flight, swapchain recreation.
-use super::mesh::{unit_cube, Vertex};
+use super::mesh::Vertex;
 use ash::khr;
 use ash::vk;
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use std::any::Any;
 use std::ffi::c_void;
 use std::io::Cursor;
@@ -20,7 +20,6 @@ impl<T> Ctx<T> for Result<T, vk::Result> {
 }
 
 const FRAMES: usize = 2;
-const DEPTH_FORMAT: vk::Format = vk::Format::D16_UNORM;
 const PUSH_SIZE: u32 = 80; // mat4 (64) + vec4 (16)
 
 struct Core {
@@ -32,6 +31,39 @@ struct Core {
     pdev: vk::PhysicalDevice,
     mem_props: vk::PhysicalDeviceMemoryProperties,
     queue: vk::Queue,
+    depth_format: vk::Format,
+}
+
+/// Handle to a mesh owned by the renderer (one GPU buffer: vertices followed by u32 indices).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshId(pub(crate) usize);
+
+struct MeshSlot {
+    buf: vk::Buffer,
+    mem: vk::DeviceMemory,
+    index_offset: u64,
+    index_count: u32,
+}
+
+fn destroy_slot(core: &Core, slot: MeshSlot) {
+    unsafe {
+        core.device.destroy_buffer(slot.buf, None);
+        core.device.free_memory(slot.mem, None);
+    }
+}
+
+/// Frees retired meshes once the frames that could still be reading them have finished.
+fn reap(core: &Core, retired: &mut Vec<(u8, MeshSlot)>) {
+    let mut i = 0;
+    while i < retired.len() {
+        retired[i].0 -= 1;
+        if retired[i].0 == 0 {
+            let (_, slot) = retired.swap_remove(i);
+            destroy_slot(core, slot);
+        } else {
+            i += 1;
+        }
+    }
 }
 
 struct Swap {
@@ -57,9 +89,9 @@ pub struct Renderer {
     cmd_bufs: Vec<vk::CommandBuffer>,
     image_available: Vec<vk::Semaphore>,
     in_flight: Vec<vk::Fence>,
-    vbuf: (vk::Buffer, vk::DeviceMemory),
-    ibuf: (vk::Buffer, vk::DeviceMemory),
-    index_count: u32,
+    meshes: Vec<Option<MeshSlot>>,
+    free_slots: Vec<usize>,
+    retired: Vec<(u8, MeshSlot)>,
     swap: Option<Swap>,
     needs_recreate: bool,
     frame: usize,
@@ -214,7 +246,7 @@ fn create_swap(
 
         let di = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
-            .format(DEPTH_FORMAT)
+            .format(core.depth_format)
             .extent(vk::Extent3D {
                 width: extent.width,
                 height: extent.height,
@@ -240,7 +272,7 @@ fn create_swap(
         let dv = vk::ImageViewCreateInfo::default()
             .image(depth_image)
             .view_type(vk::ImageViewType::TYPE_2D)
-            .format(DEPTH_FORMAT)
+            .format(core.depth_format)
             .subresource_range(vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::DEPTH,
                 base_mip_level: 0,
@@ -330,6 +362,16 @@ impl Renderer {
                 vk::api_version_minor(props.api_version)
             );
             let mem_props = instance.get_physical_device_memory_properties(pdev);
+            // D32 gives far better depth precision for terrain than D16; fall back if unsupported.
+            let depth_format = [vk::Format::D32_SFLOAT, vk::Format::D16_UNORM]
+                .into_iter()
+                .find(|&f| {
+                    instance
+                        .get_physical_device_format_properties(pdev, f)
+                        .optimal_tiling_features
+                        .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+                })
+                .unwrap_or(vk::Format::D16_UNORM);
 
             let prio = [1.0f32];
             let qci = [vk::DeviceQueueCreateInfo::default()
@@ -351,6 +393,7 @@ impl Renderer {
                 surface,
                 pdev,
                 mem_props,
+                depth_format,
                 queue,
             };
             let format = choose_format(&core)?.format;
@@ -367,7 +410,7 @@ impl Renderer {
                     .initial_layout(vk::ImageLayout::UNDEFINED)
                     .final_layout(vk::ImageLayout::PRESENT_SRC_KHR),
                 vk::AttachmentDescription::default()
-                    .format(DEPTH_FORMAT)
+                    .format(core.depth_format)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)
@@ -504,11 +547,6 @@ impl Renderer {
             core.device.destroy_shader_module(vs, None);
             core.device.destroy_shader_module(fs, None);
 
-            // Mesh.
-            let (verts, idx) = unit_cube();
-            let vbuf = make_buffer(&core, &verts, vk::BufferUsageFlags::VERTEX_BUFFER)?;
-            let ibuf = make_buffer(&core, &idx, vk::BufferUsageFlags::INDEX_BUFFER)?;
-
             // Commands + sync.
             let cmd_pool = core
                 .device
@@ -559,9 +597,9 @@ impl Renderer {
                 cmd_bufs,
                 image_available,
                 in_flight,
-                vbuf,
-                ibuf,
-                index_count: idx.len() as u32,
+                meshes: Vec::new(),
+                free_slots: Vec::new(),
+                retired: Vec::new(),
                 swap,
                 needs_recreate: false,
                 frame: 0,
@@ -595,8 +633,46 @@ impl Renderer {
         Ok(())
     }
 
-    /// Draws one frame: each entry is (model matrix, tint).
-    pub fn render(&mut self, view_proj: Mat4, cubes: &[(Mat4, Vec4)]) -> Res<()> {
+    /// Stores a mesh (vertices then u32 indices in a single buffer) and returns its handle.
+    fn upload_mesh(&mut self, verts: &[Vertex], indices: &[u32]) -> Res<MeshId> {
+        let (vb, ib) = (std::mem::size_of_val(verts), std::mem::size_of_val(indices));
+        let mut bytes: Vec<u8> = Vec::with_capacity(vb + ib);
+        // SAFETY: Vertex is repr(C) with six f32 and no padding; u32 is plain data.
+        unsafe {
+            bytes.extend_from_slice(std::slice::from_raw_parts(verts.as_ptr() as *const u8, vb));
+            bytes.extend_from_slice(std::slice::from_raw_parts(indices.as_ptr() as *const u8, ib));
+        }
+        let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
+        let (buf, mem) = make_buffer(&self.core, &bytes, usage)?;
+        let slot = MeshSlot {
+            buf,
+            mem,
+            index_offset: vb as u64,
+            index_count: indices.len() as u32,
+        };
+        let i = match self.free_slots.pop() {
+            Some(i) => {
+                self.meshes[i] = Some(slot);
+                i
+            }
+            None => {
+                self.meshes.push(Some(slot));
+                self.meshes.len() - 1
+            }
+        };
+        Ok(MeshId(i))
+    }
+
+    /// Queues a mesh for destruction; it is freed after the in-flight frames are done with it.
+    fn retire_mesh(&mut self, id: MeshId) {
+        if let Some(slot) = self.meshes.get_mut(id.0).and_then(|s| s.take()) {
+            self.retired.push((FRAMES as u8 + 1, slot));
+            self.free_slots.push(id.0);
+        }
+    }
+
+    /// Draws one frame: each entry is a mesh and the world-space origin it is translated by.
+    pub fn render(&mut self, view_proj: Mat4, draws: &[(MeshId, Vec3)]) -> Res<()> {
         if self.swap.is_none() || self.needs_recreate {
             self.recreate()?;
             if self.swap.is_none() {
@@ -608,6 +684,7 @@ impl Renderer {
         unsafe {
             dev.wait_for_fences(&[self.in_flight[fi]], true, u64::MAX)
                 .ctx("wait fence")?;
+            reap(&self.core, &mut self.retired);
             let swap = self.swap.as_ref().ok_or("no swapchain")?;
             let (idx, suboptimal) = match self.core.swapchain_loader.acquire_next_image(
                 swap.swapchain,
@@ -672,15 +749,18 @@ impl Renderer {
                     extent: swap.extent,
                 }],
             );
-            dev.cmd_bind_vertex_buffers(cb, 0, &[self.vbuf.0], &[0]);
-            dev.cmd_bind_index_buffer(cb, self.ibuf.0, 0, vk::IndexType::UINT16);
-            for (model, tint) in cubes {
+            for &(id, origin) in draws {
+                let Some(Some(m)) = self.meshes.get(id.0) else {
+                    continue;
+                };
+                dev.cmd_bind_vertex_buffers(cb, 0, &[m.buf], &[0]);
+                dev.cmd_bind_index_buffer(cb, m.buf, m.index_offset, vk::IndexType::UINT32);
                 let mut pc = [0f32; 20];
-                pc[..16].copy_from_slice(&(view_proj * *model).to_cols_array());
-                pc[16..].copy_from_slice(&tint.to_array());
+                pc[..16].copy_from_slice(&(view_proj * Mat4::from_translation(origin)).to_cols_array());
+                pc[16..].copy_from_slice(&Vec4::ONE.to_array());
                 let bytes = std::slice::from_raw_parts(pc.as_ptr() as *const u8, PUSH_SIZE as usize);
                 dev.cmd_push_constants(cb, self.pipeline_layout, vk::ShaderStageFlags::VERTEX, 0, bytes);
-                dev.cmd_draw_indexed(cb, self.index_count, 1, 0, 0, 0);
+                dev.cmd_draw_indexed(cb, m.index_count, 1, 0, 0, 0);
             }
             dev.cmd_end_render_pass(cb);
             dev.end_command_buffer(cb).ctx("end cb")?;
@@ -733,10 +813,12 @@ impl Drop for Renderer {
                 self.core.device.destroy_fence(f, None);
             }
             self.core.device.destroy_command_pool(self.cmd_pool, None);
-            self.core.device.destroy_buffer(self.vbuf.0, None);
-            self.core.device.free_memory(self.vbuf.1, None);
-            self.core.device.destroy_buffer(self.ibuf.0, None);
-            self.core.device.free_memory(self.ibuf.1, None);
+            for slot in self.meshes.drain(..).flatten() {
+                destroy_slot(&self.core, slot);
+            }
+            for (_, slot) in self.retired.drain(..) {
+                destroy_slot(&self.core, slot);
+            }
             self.core.device.destroy_pipeline(self.pipeline, None);
             self.core.device.destroy_pipeline_layout(self.pipeline_layout, None);
             self.core.device.destroy_render_pass(self.render_pass, None);
@@ -744,5 +826,15 @@ impl Drop for Renderer {
             self.core.surface_loader.destroy_surface(self.core.surface, None);
             self.core.instance.destroy_instance(None);
         }
+    }
+}
+
+impl crate::world::MeshSink for Renderer {
+    fn upload(&mut self, verts: &[Vertex], indices: &[u32]) -> Result<MeshId, String> {
+        self.upload_mesh(verts, indices)
+    }
+
+    fn retire(&mut self, id: MeshId) {
+        self.retire_mesh(id);
     }
 }
