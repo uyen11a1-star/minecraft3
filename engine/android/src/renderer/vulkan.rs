@@ -1,6 +1,7 @@
 //! Vulkan backend (ash). Milestone 01: swapchain, depth, render pass, one pipeline,
 //! cube mesh drawn with push constants, 2 frames in flight, swapchain recreation.
 use super::mesh::Vertex;
+use crate::assets;
 use ash::khr;
 use ash::vk;
 use glam::{Mat4, Vec3, Vec4};
@@ -52,6 +53,150 @@ fn destroy_slot(core: &Core, slot: MeshSlot) {
     }
 }
 
+/// Uploads the ground atlas to a device-local image (one-off, blocks until the copy has finished).
+fn create_atlas(core: &Core, pool: vk::CommandPool) -> Res<(vk::Image, vk::DeviceMemory, vk::ImageView)> {
+    let (w, h) = (assets::ATLAS_W, assets::ATLAS_H);
+    let (staging, staging_mem) = make_buffer(core, assets::ATLAS_RGBA, vk::BufferUsageFlags::TRANSFER_SRC)?;
+    let extent = vk::Extent3D {
+        width: w,
+        height: h,
+        depth: 1,
+    };
+    let range = vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    unsafe {
+        let image = core
+            .device
+            .create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .extent(extent)
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )
+            .ctx("atlas image")?;
+        let req = core.device.get_image_memory_requirements(image);
+        let mem = core
+            .device
+            .allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(find_memory(
+                        core,
+                        req.memory_type_bits,
+                        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    )?),
+                None,
+            )
+            .ctx("atlas memory")?;
+        core.device.bind_image_memory(image, mem, 0).ctx("bind atlas")?;
+
+        let cb = core
+            .device
+            .allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )
+            .ctx("upload command buffer")?[0];
+        core.device
+            .begin_command_buffer(
+                cb,
+                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .ctx("begin upload")?;
+        let to_dst = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(range)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        core.device.cmd_pipeline_barrier(
+            cb,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[to_dst],
+        );
+        let copy = vk::BufferImageCopy {
+            buffer_offset: 0,
+            buffer_row_length: 0,
+            buffer_image_height: 0,
+            image_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            },
+            image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
+            image_extent: extent,
+        };
+        core.device
+            .cmd_copy_buffer_to_image(cb, staging, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[copy]);
+        let to_read = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(range)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::SHADER_READ);
+        core.device.cmd_pipeline_barrier(
+            cb,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[to_read],
+        );
+        core.device.end_command_buffer(cb).ctx("end upload")?;
+        let cbs = [cb];
+        core.device
+            .queue_submit(
+                core.queue,
+                &[vk::SubmitInfo::default().command_buffers(&cbs)],
+                vk::Fence::null(),
+            )
+            .ctx("submit upload")?;
+        core.device.queue_wait_idle(core.queue).ctx("wait upload")?;
+        core.device.free_command_buffers(pool, &cbs);
+        core.device.destroy_buffer(staging, None);
+        core.device.free_memory(staging_mem, None);
+
+        let view = core
+            .device
+            .create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(range),
+                None,
+            )
+            .ctx("atlas view")?;
+        Ok((image, mem, view))
+    }
+}
+
 /// Frees retired meshes once the frames that could still be reading them have finished.
 fn reap(core: &Core, retired: &mut Vec<(u8, MeshSlot)>) {
     let mut i = 0;
@@ -89,6 +234,13 @@ pub struct Renderer {
     cmd_bufs: Vec<vk::CommandBuffer>,
     image_available: Vec<vk::Semaphore>,
     in_flight: Vec<vk::Fence>,
+    tex_image: vk::Image,
+    tex_mem: vk::DeviceMemory,
+    tex_view: vk::ImageView,
+    sampler: vk::Sampler,
+    set_layout: vk::DescriptorSetLayout,
+    desc_pool: vk::DescriptorPool,
+    desc_set: vk::DescriptorSet,
     meshes: Vec<Option<MeshSlot>>,
     free_slots: Vec<usize>,
     retired: Vec<(u8, MeshSlot)>,
@@ -491,6 +643,12 @@ impl Renderer {
                     format: vk::Format::R32G32B32_SFLOAT,
                     offset: 12,
                 },
+                vk::VertexInputAttributeDescription {
+                    location: 2,
+                    binding: 0,
+                    format: vk::Format::R32G32_SFLOAT,
+                    offset: 24,
+                },
             ];
             let vin = vk::PipelineVertexInputStateCreateInfo::default()
                 .vertex_binding_descriptions(&bindings)
@@ -520,10 +678,32 @@ impl Renderer {
                 offset: 0,
                 size: PUSH_SIZE,
             }];
+            let set_bindings = [
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(1)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            ];
+            let set_layout = core
+                .device
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set_bindings),
+                    None,
+                )
+                .ctx("descriptor set layout")?;
+            let set_layouts = [set_layout];
             let pipeline_layout = core
                 .device
                 .create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&set_layouts)
+                        .push_constant_ranges(&push),
                     None,
                 )
                 .ctx("pipeline layout")?;
@@ -566,6 +746,72 @@ impl Renderer {
                         .command_buffer_count(FRAMES as u32),
                 )
                 .ctx("command buffers")?;
+            // Ground texture atlas: upload once, bind as a sampled image + sampler.
+            let (tex_image, tex_mem, tex_view) = create_atlas(&core, cmd_pool)?;
+            let sampler = core
+                .device
+                .create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk::Filter::NEAREST)
+                        .min_filter(vk::Filter::LINEAR)
+                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+                    None,
+                )
+                .ctx("sampler")?;
+            let pool_sizes = [
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::SAMPLED_IMAGE,
+                    descriptor_count: 1,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::SAMPLER,
+                    descriptor_count: 1,
+                },
+            ];
+            let desc_pool = core
+                .device
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&pool_sizes),
+                    None,
+                )
+                .ctx("descriptor pool")?;
+            let desc_set = core
+                .device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&set_layouts),
+                )
+                .ctx("descriptor set")?[0];
+            let image_info = [vk::DescriptorImageInfo {
+                sampler: vk::Sampler::null(),
+                image_view: tex_view,
+                image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            }];
+            let sampler_info = [vk::DescriptorImageInfo {
+                sampler,
+                image_view: vk::ImageView::null(),
+                image_layout: vk::ImageLayout::UNDEFINED,
+            }];
+            core.device.update_descriptor_sets(
+                &[
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(0)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(&image_info),
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(1)
+                        .descriptor_type(vk::DescriptorType::SAMPLER)
+                        .image_info(&sampler_info),
+                ],
+                &[],
+            );
             let mut image_available = Vec::new();
             let mut in_flight = Vec::new();
             for _ in 0..FRAMES {
@@ -597,6 +843,13 @@ impl Renderer {
                 cmd_bufs,
                 image_available,
                 in_flight,
+                tex_image,
+                tex_mem,
+                tex_view,
+                sampler,
+                set_layout,
+                desc_pool,
+                desc_set,
                 meshes: Vec::new(),
                 free_slots: Vec::new(),
                 retired: Vec::new(),
@@ -729,6 +982,14 @@ impl Renderer {
                 .clear_values(&clear);
             dev.cmd_begin_render_pass(cb, &rp, vk::SubpassContents::INLINE);
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            dev.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                0,
+                &[self.desc_set],
+                &[],
+            );
             dev.cmd_set_viewport(
                 cb,
                 0,
@@ -821,6 +1082,12 @@ impl Drop for Renderer {
             }
             self.core.device.destroy_pipeline(self.pipeline, None);
             self.core.device.destroy_pipeline_layout(self.pipeline_layout, None);
+            self.core.device.destroy_descriptor_pool(self.desc_pool, None);
+            self.core.device.destroy_descriptor_set_layout(self.set_layout, None);
+            self.core.device.destroy_sampler(self.sampler, None);
+            self.core.device.destroy_image_view(self.tex_view, None);
+            self.core.device.destroy_image(self.tex_image, None);
+            self.core.device.free_memory(self.tex_mem, None);
             self.core.device.destroy_render_pass(self.render_pass, None);
             self.core.device.destroy_device(None);
             self.core.surface_loader.destroy_surface(self.core.surface, None);

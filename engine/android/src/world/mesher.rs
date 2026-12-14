@@ -2,7 +2,8 @@
 //! shading and ambient occlusion baked in.
 use super::block::{Block, Face};
 use super::chunk::{Chunk, CH, CS};
-use super::noise::{hash2, rand01};
+use super::noise::{hash2, rand01, value_noise};
+use crate::assets::{self, FaceUv};
 use crate::renderer::Vertex;
 
 pub struct Neighbors<'a> {
@@ -71,6 +72,59 @@ const FACES: [FaceDef; 6] = [
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
 const AO: [f32; 4] = [0.50, 0.68, 0.84, 1.00];
 
+/// Share of grass blocks that carry a grass/flower tuft.
+const TUFT_CHANCE: f32 = 0.30;
+
+/// Sand colour patches (yellow, white, shell) follow low-frequency noise so they come in clumps.
+fn sand_variant(wx: i32, wz: i32) -> usize {
+    let n = value_noise(wx as f32 * 0.07, wz as f32 * 0.07, 0x5A9D);
+    if n > 0.62 {
+        1
+    } else if n < 0.17 {
+        2
+    } else {
+        0
+    }
+}
+
+/// Atlas UVs of one block face. Dirt variants differ per block; logs and leaves use a white tile + vertex colour.
+fn block_uv(block: Block, face: Face, wx: i32, wy: i32, wz: i32) -> &'static FaceUv {
+    match block {
+        Block::Grass if face == Face::Top => &assets::GRASS_TOP,
+        Block::Grass | Block::Dirt => &assets::DIRT[(hash2(wx.wrapping_mul(31) ^ wy, wz, 0xD1A7) % 3) as usize],
+        Block::Sand => &assets::SAND[sand_variant(wx, wz)],
+        Block::Water => &assets::WATER,
+        Block::Stone => &assets::STONE,
+        Block::Log | Block::Leaves | Block::Air => &assets::WHITE,
+    }
+}
+
+/// Adds one grass/flower card on top of the grass block at `p` (chunk-local), if this column gets one.
+fn add_tuft(mesh: &mut ChunkMesh, p: [i32; 3], wx: i32, wz: i32) {
+    let r = |salt: u32| rand01(hash2(wx, wz, salt));
+    if r(0x7A57) >= TUFT_CHANCE {
+        return;
+    }
+    let tuft = &assets::TUFTS[(hash2(wx, wz, 0x7ABC) % assets::TUFTS.len() as u32) as usize];
+    let (s, c) = (r(0xA46) * std::f32::consts::TAU).sin_cos();
+    let scale = 0.85 + 0.3 * r(0x5CA1);
+    let (cx, cz) = (
+        p[0] as f32 + 0.5 + r(0x11) * 0.5 - 0.25,
+        p[2] as f32 + 0.5 + r(0x22) * 0.5 - 0.25,
+    );
+    let shade = 0.88 + 0.12 * r(0x33);
+    let base = mesh.verts.len() as u32;
+    for (v, uv) in tuft.verts {
+        let (x, z) = (v[0] * scale, v[2] * scale);
+        mesh.verts.push(Vertex {
+            pos: [cx + x * c + z * s, p[1] as f32 + 1.0 + v[1] * scale, cz - x * s + z * c],
+            color: [shade; 3],
+            uv: *uv,
+        });
+    }
+    mesh.indices.extend(tuft.indices.iter().map(|&i| base + u32::from(i)));
+}
+
 fn face_visible(block: Block, neighbour: Block) -> bool {
     if block == Block::Water {
         neighbour == Block::Air
@@ -108,8 +162,12 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                     continue;
                 }
                 let p = [x as i32, y as i32, z as i32];
-                let var = 0.94 + 0.12 * rand01(hash2(ox + p[0] * 7 + p[1] * 131, oz + p[2] * 13 + p[1] * 17, 0xC0FFEE));
-                for (n, u, w, face, shade) in FACES {
+                let var = 0.88 + 0.12 * rand01(hash2(ox + p[0] * 7 + p[1] * 131, oz + p[2] * 13 + p[1] * 17, 0xC0FFEE));
+                let tint_base = match block {
+                    Block::Log | Block::Leaves => Some(block),
+                    _ => None,
+                };
+                for (fi, (n, u, w, face, shade)) in FACES.into_iter().enumerate() {
                     let nbk = view.get(p[0] + n[0], p[1] + n[1], p[2] + n[2]);
                     if !face_visible(block, nbk) {
                         continue;
@@ -121,20 +179,18 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                         }
                     }
                     let base = mesh.verts.len() as u32;
+                    let uvs = block_uv(block, face, ox + p[0], p[1], oz + p[2]);
                     for (i, (su, sv)) in CORNERS.iter().enumerate() {
                         let mut pos = [0.0f32; 3];
                         for (k, slot) in pos.iter_mut().enumerate() {
                             *slot = p[k] as f32 + 0.5 + 0.5 * (n[k] + u[k] * su + w[k] * sv) as f32;
                         }
-                        let src = if block == Block::Grass && face == Face::Side && *sv < 0 {
-                            Block::Dirt.color(Face::Side)
-                        } else {
-                            block.color(face)
-                        };
+                        let src = tint_base.map_or([1.0; 3], |b| b.color(face));
                         let k = shade * AO[ao[i]] * var;
                         mesh.verts.push(Vertex {
                             pos,
                             color: [src[0] * k, src[1] * k, src[2] * k],
+                            uv: uvs[fi][i],
                         });
                     }
                     // Split along the diagonal through the two brighter corners to avoid AO artefacts.
@@ -144,6 +200,9 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                         [1, 2, 3, 1, 3, 0]
                     };
                     mesh.indices.extend(q.iter().map(|i| base + i));
+                }
+                if block == Block::Grass && view.get(p[0], p[1] + 1, p[2]) == Block::Air {
+                    add_tuft(&mut mesh, p, ox + p[0], oz + p[2]);
                 }
             }
         }
@@ -262,6 +321,44 @@ mod tests {
             assert!((0.0..=CH as f32).contains(&v.pos[1]));
             assert!((0.0..=CS as f32).contains(&v.pos[2]));
             assert!(v.color.iter().all(|c| (0.0..=1.0).contains(c)));
+        }
+    }
+
+    #[test]
+    fn terrain_mesh_has_valid_uvs_tufts_and_indices() {
+        use super::super::terrain;
+        let chunks: Vec<Chunk> = (0..9).map(|i| terrain::generate(4, i % 3, i / 3)).collect();
+        let c = |dx: usize, dz: usize| &chunks[dz * 3 + dx];
+        let m = build(
+            c(1, 1),
+            &Neighbors {
+                nx: c(0, 1),
+                px: c(2, 1),
+                nz: c(1, 0),
+                pz: c(1, 2),
+            },
+            1,
+            1,
+        );
+        assert!(!m.verts.is_empty());
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.verts.len()));
+        assert!(m.verts.iter().all(|v| v.uv.iter().all(|t| (0.0..=1.0).contains(t))));
+        let tuft_verts: usize = assets::TUFTS.iter().map(|t| t.verts.len()).min().unwrap();
+        assert!(m.verts.len() > tuft_verts, "expected some tufts on the grass");
+    }
+
+    #[test]
+    fn atlas_data_is_consistent() {
+        assert_eq!(
+            assets::ATLAS_RGBA.len(),
+            (assets::ATLAS_W * assets::ATLAS_H * 4) as usize
+        );
+        for t in assets::TUFTS.iter() {
+            assert!(t.indices.iter().all(|&i| (i as usize) < t.verts.len()));
+            assert_eq!(t.indices.len() % 3, 0);
+        }
+        for f in assets::DIRT.iter().chain(assets::SAND.iter()) {
+            assert!(f.iter().flatten().flatten().all(|t| (0.0..=1.0).contains(t)));
         }
     }
 }

@@ -21,3 +21,11 @@ in release, cull mode off until real meshes exist. Planned: chunk meshing (M02),
 - Chunk vertices are chunk-local; the renderer pushes `view_proj * translate(chunk origin)` per draw.
 - Blocks are plain cubes for now. Custom block models (distorted logs, leaves) are meant to replace the cube faces later.
 
+## Textures (M02b)
+- One RGBA8 atlas (`engine/android/assets/ground_atlas.rgba`, embedded with `include_bytes!`), generated together with
+  `src/assets.rs` (per-face UVs of each block variant, grass tuft cards) by `tools/asset_pipeline/pack_ground.py`.
+- Vertex = position, colour tint, atlas UV. The fragment shader multiplies atlas colour by the tint and discards alpha < 0.5.
+- Sampler: NEAREST magnification (pixel art), LINEAR minification, no mipmaps yet.
+- Per-block variants are picked by hash (dirt) or low-frequency noise (sand clumps). Grass blocks carry a tuft card on top
+  with 30% chance. Logs and leaves are tinted white-tile blocks until their models are converted.
+

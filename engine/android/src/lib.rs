@@ -1,4 +1,5 @@
 //! MINECRAFT 3 — Android native engine (Milestone 01: engine foundation).
+mod assets;
 mod camera;
 mod input;
 mod renderer;
