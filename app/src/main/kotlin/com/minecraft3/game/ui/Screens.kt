@@ -26,7 +26,7 @@ private fun centerParams() = FrameLayout.LayoutParams(
 @SuppressLint("ViewConstructor")
 class TitleScreen(
     context: Context,
-    val panorama: PanoramaView,
+    val panorama: View,
     version: String,
     onPlay: () -> Unit,
     onSettings: () -> Unit,

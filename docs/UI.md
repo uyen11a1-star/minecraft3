@@ -11,6 +11,7 @@ Không dùng asset có bản quyền. Font: VT323 (SIL OFL, xem `app/src/main/as
 
 ## Chỗ để thiết kế panorama xoay
 `ui/Panorama.kt`: implement `PanoramaProvider` rồi gán `panorama.provider = ...` trong `MainActivity.onCreate`.
+**Đã dùng**: title phát video lặp `assets/panorama_loop.mp4` qua `ui/VideoPanorama.kt` (MediaPlayer + TextureView, câm, cắt giữa cho vừa màn, nền đất tĩnh bên dưới làm dự phòng). Hướng `PanoramaProvider` bên dưới vẫn còn.
 `animated = true` thì view tự vẽ lại mỗi khung, dùng `timeNanos` để chuyển động. Hiện đang là nền đất tĩnh.
 
 ## Chưa làm

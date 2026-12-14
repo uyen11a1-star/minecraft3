@@ -9,12 +9,12 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import com.minecraft3.game.ui.HudView
-import com.minecraft3.game.ui.PanoramaView
 import com.minecraft3.game.ui.PauseMenu
 import com.minecraft3.game.ui.Settings
 import com.minecraft3.game.ui.SettingsScreen
 import com.minecraft3.game.ui.TitleScreen
 import com.minecraft3.game.ui.Ui
+import com.minecraft3.game.ui.VideoPanorama
 
 class MainActivity : Activity() {
     private enum class Screen { TITLE, PLAYING, PAUSED, SETTINGS }
@@ -23,6 +23,7 @@ class MainActivity : Activity() {
     private lateinit var game: GameView
     private lateinit var hud: HudView
     private lateinit var title: TitleScreen
+    private lateinit var panorama: VideoPanorama
     private lateinit var pause: PauseMenu
     private lateinit var settingsScreen: SettingsScreen
     private var screen = Screen.TITLE
@@ -46,8 +47,7 @@ class MainActivity : Activity() {
         hud = HudView(this, onPause = { show(Screen.PAUSED) }, fpsProvider = { game.fps })
         hud.showFps = settings.showFps
 
-        // To install your own animated title background, set `panorama.provider = YourProvider()`.
-        val panorama = PanoramaView(this)
+        panorama = VideoPanorama(this, "panorama_loop.mp4")
         title = TitleScreen(
             this, panorama, "MINECRAFT 3 v0.1.0",
             onPlay = { show(Screen.PLAYING) },
@@ -85,6 +85,7 @@ class MainActivity : Activity() {
         pause.visibility = if (target == Screen.PAUSED) View.VISIBLE else View.GONE
         title.visibility = if (target == Screen.TITLE) View.VISIBLE else View.GONE
         settingsScreen.visibility = if (target == Screen.SETTINGS) View.VISIBLE else View.GONE
+        panorama.setPlaying(target == Screen.TITLE)
     }
 
     @Deprecated("Deprecated in Java")
@@ -100,10 +101,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         game.onResumeView()
+        panorama.setPlaying(screen == Screen.TITLE)
     }
 
     override fun onPause() {
         game.onPauseView()
+        panorama.setPlaying(false)
         if (screen == Screen.PLAYING) show(Screen.PAUSED)
         super.onPause()
     }
