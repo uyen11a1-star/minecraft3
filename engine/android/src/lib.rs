@@ -174,7 +174,10 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
 
 /// One-line frame breakdown for the HUD (CPU ms per stage, chunks drawn).
 #[no_mangle]
-pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(env: JNIEnv, _class: JClass) -> jni::sys::jstring {
+pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(
+    env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jstring {
     let ms = |s: &AtomicU32| f32::from_bits(s.load(Ordering::Relaxed));
     let text = format!(
         "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks",
@@ -183,7 +186,9 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(env: JN
         ms(&T_RENDER),
         N_DRAWS.load(Ordering::Relaxed)
     );
-    env.new_string(text).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut())
+    env.new_string(text)
+        .map(|j| j.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
