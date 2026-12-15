@@ -30,6 +30,17 @@ const VIEW_RADIUS: i32 = 6;
 const STREAM_BUDGET: Duration = Duration::from_millis(4);
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Smoothed per-frame CPU times in ms (f32 bits): world update, visibility + sort, render call; plus draw count.
+static T_UPDATE: AtomicU32 = AtomicU32::new(0);
+static T_VISIBLE: AtomicU32 = AtomicU32::new(0);
+static T_RENDER: AtomicU32 = AtomicU32::new(0);
+static N_DRAWS: AtomicU32 = AtomicU32::new(0);
+
+/// Exponential moving average of `ms`, stored as f32 bits.
+fn smooth(slot: &AtomicU32, ms: f32) {
+    let old = f32::from_bits(slot.load(Ordering::Relaxed));
+    slot.store((old * 0.9 + ms * 0.1).to_bits(), Ordering::Relaxed);
+}
 /// Look sensitivity multiplier (f32 bits), set from the Kotlin settings screen.
 static LOOK_SENS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
 
@@ -141,12 +152,38 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
     // No physics yet: the eye glides over the terrain surface.
     let ground = e.world.ground_height(e.camera.pos.x, e.camera.pos.z) + EYE_HEIGHT;
     e.camera.pos.y += (ground - e.camera.pos.y) * (1.0 - (-12.0 * dt).exp());
+    let t0 = Instant::now();
     e.world.update(e.camera.pos, STREAM_BUDGET, &mut e.renderer);
+    let t1 = Instant::now();
     let vp = Camera::projection(e.renderer.aspect()) * e.camera.view();
-    let draws = e.world.visible(vp);
+    let mut draws = e.world.visible(vp);
+    // Nearest chunks first: opaque overdraw drops, and water is drawn in reverse (far to near).
+    let cam = e.camera.pos;
+    let dist2 = |d: &(renderer::MeshId, glam::Vec3)| (d.1.x + 8.0 - cam.x).powi(2) + (d.1.z + 8.0 - cam.z).powi(2);
+    draws.sort_by(|a, b| dist2(a).total_cmp(&dist2(b)));
+    let t2 = Instant::now();
     if let Err(err) = e.renderer.render(vp, &draws) {
         log::error!("render error: {err}");
     }
+    let t3 = Instant::now();
+    smooth(&T_UPDATE, (t1 - t0).as_secs_f32() * 1000.0);
+    smooth(&T_VISIBLE, (t2 - t1).as_secs_f32() * 1000.0);
+    smooth(&T_RENDER, (t3 - t2).as_secs_f32() * 1000.0);
+    N_DRAWS.store(draws.len() as u32, Ordering::Relaxed);
+}
+
+/// One-line frame breakdown for the HUD (CPU ms per stage, chunks drawn).
+#[no_mangle]
+pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(env: JNIEnv, _class: JClass) -> jni::sys::jstring {
+    let ms = |s: &AtomicU32| f32::from_bits(s.load(Ordering::Relaxed));
+    let text = format!(
+        "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks",
+        ms(&T_UPDATE),
+        ms(&T_VISIBLE),
+        ms(&T_RENDER),
+        N_DRAWS.load(Ordering::Relaxed)
+    );
+    env.new_string(text).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]

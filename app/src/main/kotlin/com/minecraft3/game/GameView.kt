@@ -15,6 +15,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
     @Volatile var fps = 0
         private set
 
+    /** Per-stage CPU timings from the engine (updated with fps). */
+    @Volatile var stats = ""
+        private set
+
     init {
         holder.addCallback(this)
     }
@@ -41,7 +45,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
 
     @Synchronized private fun startThread() {
         if (thread?.isAlive == true) return
-        thread = RenderThread { fps = it }.also { it.start() }
+        thread = RenderThread { f, s -> fps = f; stats = s }.also { it.start() }
     }
 
     @Synchronized private fun stopThread() {
@@ -72,7 +76,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
         return true
     }
 
-    private class RenderThread(private val onFps: (Int) -> Unit) : Thread("mc3-render") {
+    private class RenderThread(private val onFps: (Int, String) -> Unit) : Thread("mc3-render") {
         @Volatile var running = true
         override fun run() {
             var frames = 0
@@ -82,7 +86,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
                 frames++
                 val now = System.nanoTime()
                 if (now - t0 >= 500_000_000L) {
-                    onFps((frames * 1_000_000_000L / (now - t0)).toInt())
+                    onFps((frames * 1_000_000_000L / (now - t0)).toInt(), NativeBridge.stats())
                     frames = 0
                     t0 = now
                 }

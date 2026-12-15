@@ -21,6 +21,7 @@ class HudView(
     context: Context,
     private val onPause: () -> Unit,
     private val fpsProvider: () -> Int,
+    private val statsProvider: () -> String = { "" },
 ) : View(context) {
     var showFps = false
         set(v) { field = v; invalidate() }
@@ -71,6 +72,7 @@ class HudView(
         if (showFps) {
             val size = 12f * s
             PixelDraw.text(c, "FPS: ${fpsProvider()}", 3f * s, 12f * s, size, Color.WHITE, centered = false)
+            PixelDraw.text(c, statsProvider(), 3f * s, 24f * s, 9f * s, Color.WHITE, centered = false)
             val now = System.currentTimeMillis()
             if (now - fpsTick > 500) { fpsTick = now; postInvalidateDelayed(500) }
         }

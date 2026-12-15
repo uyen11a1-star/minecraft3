@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         val match = { FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT) }
 
         game = GameView(this)
-        hud = HudView(this, onPause = { show(Screen.PAUSED) }, fpsProvider = { game.fps })
+        hud = HudView(this, onPause = { show(Screen.PAUSED) }, fpsProvider = { game.fps }, statsProvider = { game.stats })
         hud.showFps = settings.showFps
 
         panorama = VideoPanorama(this, "panorama_loop.mp4")

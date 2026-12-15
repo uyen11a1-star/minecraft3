@@ -706,9 +706,11 @@ impl Renderer {
                 .scissor_count(1);
             let rs = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
-                .cull_mode(vk::CullModeFlags::NONE)
+                .cull_mode(vk::CullModeFlags::BACK)
                 .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
                 .line_width(1.0);
+            // Water (seen from underwater) and the fullscreen sky triangle keep culling off.
+            let rs_nocull = rs.cull_mode(vk::CullModeFlags::NONE);
             let ms =
                 vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
@@ -843,7 +845,7 @@ impl Renderer {
                     .vertex_input_state(&vin)
                     .input_assembly_state(&ia)
                     .viewport_state(&vp)
-                    .rasterization_state(&rs)
+                    .rasterization_state(&rs_nocull)
                     .multisample_state(&ms)
                     .depth_stencil_state(&ds_water)
                     .color_blend_state(&water_blend)
@@ -856,7 +858,7 @@ impl Renderer {
                     .vertex_input_state(&sky_vin)
                     .input_assembly_state(&ia)
                     .viewport_state(&vp)
-                    .rasterization_state(&rs)
+                    .rasterization_state(&rs_nocull)
                     .multisample_state(&ms)
                     .depth_stencil_state(&ds_sky)
                     .color_blend_state(&blend)
@@ -1202,10 +1204,9 @@ impl Renderer {
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
             push_draw_constants(dev, cb, self.pipeline_layout, inv_vp, Vec3::ZERO, frame_sky);
             dev.cmd_draw(cb, 3, 1, 0, 0);
-            // Translucent water last, over everything opaque.
-
+            // Translucent water last, over everything opaque, far to near for correct blending.
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.water_pipeline);
-            for &(id, origin) in draws {
+            for &(id, origin) in draws.iter().rev() {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
                     continue;
                 };
