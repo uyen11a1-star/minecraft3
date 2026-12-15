@@ -35,6 +35,8 @@ static T_UPDATE: AtomicU32 = AtomicU32::new(0);
 static T_VISIBLE: AtomicU32 = AtomicU32::new(0);
 static T_RENDER: AtomicU32 = AtomicU32::new(0);
 static N_DRAWS: AtomicU32 = AtomicU32::new(0);
+/// GPU ms per pass (f32 bits): opaque, sky, water.
+static G_PASS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
 /// Exponential moving average of `ms`, stored as f32 bits.
 fn smooth(slot: &AtomicU32, ms: f32) {
@@ -170,6 +172,9 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
     smooth(&T_VISIBLE, (t2 - t1).as_secs_f32() * 1000.0);
     smooth(&T_RENDER, (t3 - t2).as_secs_f32() * 1000.0);
     N_DRAWS.store(draws.len() as u32, Ordering::Relaxed);
+    for (slot, ms) in G_PASS.iter().zip(e.renderer.gpu_ms()) {
+        slot.store(ms.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// One-line frame breakdown for the HUD (CPU ms per stage, chunks drawn).
@@ -179,12 +184,19 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(
     _class: JClass,
 ) -> jni::sys::jstring {
     let ms = |s: &AtomicU32| f32::from_bits(s.load(Ordering::Relaxed));
+    let gpu = [&G_PASS[0], &G_PASS[1], &G_PASS[2]].map(ms);
+    let gpu_line = if gpu.iter().sum::<f32>() > 0.0 {
+        format!("gpu opq {:.1} sky {:.1} wtr {:.1} ms", gpu[0], gpu[1], gpu[2])
+    } else {
+        "gpu n/a".to_string()
+    };
     let text = format!(
-        "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks",
+        "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks\n{}",
         ms(&T_UPDATE),
         ms(&T_VISIBLE),
         ms(&T_RENDER),
-        N_DRAWS.load(Ordering::Relaxed)
+        N_DRAWS.load(Ordering::Relaxed),
+        gpu_line
     );
     env.new_string(text)
         .map(|j| j.into_raw())

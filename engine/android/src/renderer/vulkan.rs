@@ -294,6 +294,14 @@ pub struct Renderer {
     swap: Option<Swap>,
     needs_recreate: bool,
     frame: usize,
+    /// GPU timestamps: 4 per frame in flight (start, after opaque, after sky, after water).
+    ts_pool: vk::QueryPool,
+    ts_ms_per_tick: f32,
+    /// Valid-bit mask of the queue's timestamps; 0 when timestamps are unsupported.
+    ts_mask: u64,
+    ts_written: [bool; FRAMES],
+    /// Smoothed GPU milliseconds: opaque, sky, water.
+    gpu_ms: [f32; 3],
 }
 
 fn find_memory(core: &Core, bits: u32, flags: vk::MemoryPropertyFlags) -> Res<u32> {
@@ -979,6 +987,35 @@ impl Renderer {
                 );
             }
 
+            let valid_bits = core
+                .instance
+                .get_physical_device_queue_family_properties(core.pdev)
+                .get(qfi as usize)
+                .map_or(0, |q| q.timestamp_valid_bits);
+            let period_ns = core
+                .instance
+                .get_physical_device_properties(core.pdev)
+                .limits
+                .timestamp_period;
+            let (ts_pool, ts_mask, ts_ms_per_tick) = if valid_bits > 0 && period_ns > 0.0 {
+                let ci = vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(FRAMES as u32 * 4);
+                match core.device.create_query_pool(&ci, None) {
+                    Ok(p) => {
+                        let mask = if valid_bits >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << valid_bits) - 1
+                        };
+                        (p, mask, period_ns / 1.0e6)
+                    }
+                    Err(_) => (vk::QueryPool::null(), 0, 0.0),
+                }
+            } else {
+                (vk::QueryPool::null(), 0, 0.0)
+            };
+
             let swap = create_swap(&core, format, render_pass, vk::SwapchainKHR::null())?;
             Ok(Self {
                 _entry: entry,
@@ -1008,12 +1045,22 @@ impl Renderer {
                 swap,
                 needs_recreate: false,
                 frame: 0,
+                ts_pool,
+                ts_ms_per_tick,
+                ts_mask,
+                ts_written: [false; FRAMES],
+                gpu_ms: [0.0; 3],
             })
         }
     }
 
     pub fn mark_resized(&mut self) {
         self.needs_recreate = true;
+    }
+
+    /// Smoothed GPU milliseconds per pass (opaque, sky, water); all zero when timestamps are unsupported.
+    pub fn gpu_ms(&self) -> [f32; 3] {
+        self.gpu_ms
     }
 
     pub fn aspect(&self) -> f32 {
@@ -1097,6 +1144,20 @@ impl Renderer {
             dev.wait_for_fences(&[self.in_flight[fi]], true, u64::MAX)
                 .ctx("wait fence")?;
             reap(&self.core, &mut self.retired);
+            // The frame that last used this slot has finished, so its timestamps can be read.
+            if self.ts_mask != 0 && self.ts_written[fi] {
+                let mut t = [0u64; 4];
+                if dev
+                    .get_query_pool_results(self.ts_pool, (fi * 4) as u32, &mut t, vk::QueryResultFlags::TYPE_64)
+                    .is_ok()
+                {
+                    let ms = |a: usize, b: usize| (t[b].wrapping_sub(t[a]) & self.ts_mask) as f32 * self.ts_ms_per_tick;
+                    let new = [ms(0, 1), ms(1, 2), ms(2, 3)];
+                    for (old, n) in self.gpu_ms.iter_mut().zip(new) {
+                        *old = *old * 0.9 + n * 0.1;
+                    }
+                }
+            }
             let swap = self.swap.as_ref().ok_or("no swapchain")?;
             let (idx, suboptimal) = match self.core.swapchain_loader.acquire_next_image(
                 swap.swapchain,
@@ -1121,6 +1182,15 @@ impl Renderer {
                 &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
             .ctx("begin cb")?;
+            let stamp = |stage: vk::PipelineStageFlags, q: u32| {
+                if self.ts_mask != 0 {
+                    dev.cmd_write_timestamp(cb, stage, self.ts_pool, (fi * 4) as u32 + q);
+                }
+            };
+            if self.ts_mask != 0 {
+                dev.cmd_reset_query_pool(cb, self.ts_pool, (fi * 4) as u32, 4);
+            }
+            stamp(vk::PipelineStageFlags::TOP_OF_PIPE, 0);
             let clear = [
                 vk::ClearValue {
                     color: vk::ClearColorValue {
@@ -1200,10 +1270,12 @@ impl Renderer {
                 );
                 dev.cmd_draw_indexed(cb, m.index_count, 1, 0, 0, 0);
             }
+            stamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, 1);
             // Sky and clouds fill what the terrain left empty.
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
             push_draw_constants(dev, cb, self.pipeline_layout, inv_vp, Vec3::ZERO, frame_sky);
             dev.cmd_draw(cb, 3, 1, 0, 0);
+            stamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, 2);
             // Translucent water last, over everything opaque, far to near for correct blending.
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.water_pipeline);
             for &(id, origin) in draws.iter().rev() {
@@ -1225,6 +1297,7 @@ impl Renderer {
                 );
                 dev.cmd_draw_indexed(cb, m.water_count, 1, 0, 0, 0);
             }
+            stamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, 3);
             dev.cmd_end_render_pass(cb);
             dev.end_command_buffer(cb).ctx("end cb")?;
 
@@ -1239,6 +1312,7 @@ impl Renderer {
                 .signal_semaphores(&signal);
             dev.queue_submit(self.core.queue, &[submit], self.in_flight[fi])
                 .ctx("queue_submit")?;
+            self.ts_written[fi] = self.ts_mask != 0;
 
             let sc = [swap.swapchain];
             let idxs = [idx];
@@ -1274,6 +1348,9 @@ impl Drop for Renderer {
             }
             for &f in &self.in_flight {
                 self.core.device.destroy_fence(f, None);
+            }
+            if self.ts_pool != vk::QueryPool::null() {
+                self.core.device.destroy_query_pool(self.ts_pool, None);
             }
             self.core.device.destroy_command_pool(self.cmd_pool, None);
             for slot in self.meshes.drain(..).flatten() {
