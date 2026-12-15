@@ -37,3 +37,9 @@ in release, cull mode off until real meshes exist. Planned: chunk meshing (M02),
 - Shadows: per vertex, a 24-step ray toward the fixed sun through the voxel grid (own chunk + 4 neighbours). Shadowed vertices
   are multiplied by 0.55. Cost is paid once at meshing time, nothing per frame.
 
+## Block set (M02d)
+- Every block is a unit cube in the chunk mesh; its six face UVs come from the kit's own 12-triangle .obj, so retiling the atlas
+  never needs code changes. Variants (dirt, logs, leaves: 3 each; sand: 3 clumped by noise) are chosen per block by hash.
+- Ores: 8x8x8 cells, at most one vein per cell around a hashed centre, only replacing stone, deterministic across chunk borders.
+- Surface rules: grass below `SNOW_LINE` (38), snowy grass above it, plain snow from `SNOW_CAP` (46); sea beds mix sand, gravel and clay.
+

@@ -60,3 +60,16 @@ with vertex colour. Not used yet: detailed dirt models (312/192/252 tris), near-
 Tuning knobs: `WATER_LEVEL`, `SUN_DIR`, `SHADOW`, `SUN_STEPS` in `world/mesher.rs`; wave size/speed in `shaders/water.vert`;
 animation speed and opacity in `shaders/water.frag`. Shadows are static (fixed sun, baked at meshing time), not a shadow map.
 
+## Milestone 02d — full block set
+| Item | State |
+|---|---|
+| Kits packed: dirt, sand, water, grass tufts, oak logs and leaves (3 variants each), game block kit (grass, snow grass, stone, bedrock, gravel, clay, snow, 8 ores) | written |
+| Terrain: bedrock floor, ore veins by depth (coal, copper, iron, gold, redstone, lapis, diamond, emerald), snow line and caps, gravel/clay/sand sea beds | written |
+| Oak logs and leaves use the kit textures (leaves are alpha cutout) | written |
+| Software render of every block type with the real atlas (face orientation, alpha) | looks right |
+| fmt, clippy -D warnings, unit tests | passed |
+| On a real phone | NOT yet |
+
+Not placed in the world yet (assets exist): lava, obsidian, cobblestone, planks, crafting table, furnace, chest, torch, glass, ice, sapling,
+sugar cane, cactus, break-crack textures, particles, item/tool icons, drop models. They need caves, interaction and inventory first.
+

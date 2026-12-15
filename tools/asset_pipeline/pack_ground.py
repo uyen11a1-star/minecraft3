@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Packs the ground asset kit (dirt, sand, water, grass tufts) into one texture atlas plus Rust data.
+"""Packs the owner's block kits into one texture atlas plus Rust data.
 
-Usage: python3 tools/asset_pipeline/pack_ground.py <folder holding bo_khoi_dat.zip, bo_cat_nuoc.zip, bo_co_toi_uu.zip> [repo_root]
-Writes engine/android/assets/ground_atlas.rgba and engine/android/src/assets.rs (run `cargo fmt` afterwards if you edit).
-Block models use the 12-triangle cube versions (face UVs only), tufts use the 12-triangle "xa" (far) cards.
-Stone and the grass top are NOT part of the kit: they are generated placeholders (see make_stone / make_grass_top).
+Usage: python3 tools/asset_pipeline/pack_ground.py <folder holding the kit zips> [repo_root]
+Zips: bo_khoi_dat, bo_cat_nuoc, bo_co_toi_uu, bo_la_go_toi_uu, bo_khoi_game.
+Writes engine/android/assets/ground_atlas.rgba and engine/android/src/assets.rs (run `cargo fmt --all` afterwards).
+Every block uses its 12-triangle cube model: only the face UVs are read from the .obj, so the atlas tiles follow the kit.
 """
 import io
 import os
@@ -27,9 +27,11 @@ CORNERS = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
 ATLAS_W = 1024
 GRASS_SIZE = 1024
 ROW1_Y = GRASS_SIZE          # 128x64 block sheets
-ROW2_Y = ROW1_Y + 64         # small generated tiles
 WATER_X = 768                # 8x2 grid of 32x32 water frames next to the six 128x64 block sheets
-ATLAS_H = ROW2_Y + 32
+GAME_Y = ROW1_Y + 64         # 256x256 game block atlas (32px tiles) at x=0
+# 256x128 wood/leaf sheets: six slots right of the game atlas, the seventh below it
+WOOD_SLOTS = [(256, GAME_Y), (512, GAME_Y), (768, GAME_Y), (256, GAME_Y + 128), (512, GAME_Y + 128), (768, GAME_Y + 128), (0, GAME_Y + 256)]
+ATLAS_H = GAME_Y + 256 + 128
 
 
 def parse_obj(text):
@@ -90,40 +92,19 @@ def flat_face_uvs(x, y, w, h, inset=1):
     return [[corner[c] for c in CORNERS] for _ in range(6)]
 
 
-def smooth_noise(rng, size, scale):
-    small = rng.random((size // scale + 2, size // scale + 2))
-    big = np.asarray(Image.fromarray((small * 255).astype("uint8")).resize((size, size), Image.BICUBIC), float) / 255
-    return big
-
-
-def make_stone(size=32):
-    rng = np.random.default_rng(11)
-    g = 0.55 + 0.25 * (smooth_noise(rng, size, 8) - 0.5) + 0.15 * (smooth_noise(rng, size, 3) - 0.5)
-    g += 0.06 * rng.standard_normal((size, size))
-    for _ in range(5):  # a few dark cracks
-        x, y = rng.integers(0, size, 2)
-        for _ in range(rng.integers(4, 9)):
-            g[y % size, x % size] -= 0.25
-            x += rng.integers(-1, 2)
-            y += rng.integers(0, 2)
-    g = np.clip(g, 0.15, 0.9)
-    rgb = np.stack([g * 0.96, g * 0.97, g * 1.0], -1) * 255
-    return Image.fromarray(rgb.astype("uint8"), "RGB").convert("RGBA")
-
-
-def make_grass_top(size=32):
-    rng = np.random.default_rng(23)
-    base = np.array([0.30, 0.62, 0.20])
-    n = 0.8 + 0.3 * smooth_noise(rng, size, 4) + 0.12 * rng.standard_normal((size, size))
-    rgb = np.clip(base[None, None, :] * n[..., None], 0, 1) * 255
-    return Image.fromarray(rgb.astype("uint8"), "RGB").convert("RGBA")
-
-
 def opaque(im):
     im = im.convert("RGBA")
     a = np.asarray(im).copy()
     a[..., 3] = 255
     return Image.fromarray(a, "RGBA")
+
+
+# game kit block -> Rust static name (the kit's models/blocks/<name>.obj)
+GAME_BLOCKS = {
+    "grass": "co", "snow_grass": "co_tuyet", "stone": "da", "bedrock": "da_nen", "gravel": "soi", "clay": "dat_set", "snow": "tuyet",
+    "coal": "quang_than", "copper": "quang_dong", "iron": "quang_sat", "gold": "quang_vang", "diamond": "quang_kim_cuong",
+    "redstone": "quang_redstone", "lapis": "quang_lapis", "emerald": "quang_luc_bao",
+}
 
 
 def fmt_uv(face_uvs):
@@ -133,7 +114,7 @@ def fmt_uv(face_uvs):
 def main():
     src = sys.argv[1]
     root = sys.argv[2] if len(sys.argv) > 2 else "."
-    zf = {n: zipfile.ZipFile(os.path.join(src, n + ".zip")) for n in ("bo_khoi_dat", "bo_cat_nuoc", "bo_co_toi_uu")}
+    zf = {n: zipfile.ZipFile(os.path.join(src, n + ".zip")) for n in ("bo_khoi_dat", "bo_cat_nuoc", "bo_co_toi_uu", "bo_la_go_toi_uu", "bo_khoi_game")}
     atlas = Image.new("RGBA", (ATLAS_W, ATLAS_H), (255, 0, 255, 255))
 
     def text(z, name):
@@ -168,12 +149,21 @@ def main():
     for k in range(16):
         atlas.paste(strip.crop((0, 32 * k, 32, 32 * k + 32)), (WATER_X + (k % 8) * 32, ROW1_Y + (k // 8) * 32))
     blocks["water"] = block_face_uvs(text("bo_cat_nuoc", "nuoc_day.obj"), (WATER_X, ROW1_Y), (32, 32))
-    atlas.paste(make_stone(), (32, ROW2_Y))
-    blocks["stone"] = flat_face_uvs(32, ROW2_Y, 32, 32)
-    atlas.paste(make_grass_top(), (64, ROW2_Y))
-    blocks["grass_top"] = flat_face_uvs(64, ROW2_Y, 32, 32)
-    atlas.paste(Image.new("RGBA", (8, 8), (255, 255, 255, 255)), (96, ROW2_Y))
-    blocks["white"] = flat_face_uvs(96, ROW2_Y, 8, 8, inset=2)
+
+    # game block kit: one 256x256 atlas, every block is a unit cube whose UVs point into it
+    game_atlas = image("bo_khoi_game", "models/atlas.png").convert("RGBA")
+    assert game_atlas.size == (256, 256), game_atlas.size
+    atlas.paste(game_atlas, (0, GAME_Y))
+    for key, name in GAME_BLOCKS.items():
+        blocks[key] = block_face_uvs(text("bo_khoi_game", f"models/blocks/{name}.obj"), (0, GAME_Y), (256, 256))
+
+    # oak logs (opaque) and oak leaves (alpha cutout), 3 variants each, far-LOD cube models
+    wood = [("log_1", "go_soi_1"), ("log_2", "go_soi_2"), ("log_3", "go_soi_3"), ("leaves_1", "la_soi_1"), ("leaves_2", "la_soi_2"), ("leaves_3", "la_soi_3")]
+    for (key, name), slot in zip(wood, WOOD_SLOTS):
+        im = image("bo_la_go_toi_uu", name + ".png").convert("RGBA")
+        assert im.size == (256, 128), (name, im.size)
+        atlas.paste(im if key.startswith("leaves") else opaque(im), slot)
+        blocks[key] = block_face_uvs(text("bo_la_go_toi_uu", name + "_xa.obj"), slot, im.size)
 
     tufts = []
     names = sorted(n for n in zf["bo_co_toi_uu"].namelist() if n.startswith("xa/") and n.endswith("_xa.obj"))
@@ -204,8 +194,10 @@ def main():
          "pub const WATER_FRAME_UV: [f32; 2] = [32.0 / ATLAS_W as f32, 32.0 / ATLAS_H as f32];", ""]
     o += ["#[rustfmt::skip]", "pub static DIRT: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("dirt_1", "dirt_2", "dirt_3")) + "];", ""]
     o += ["#[rustfmt::skip]", "pub static SAND: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("sand_yellow", "sand_white", "sand_shell")) + "];", ""]
-    for name, key in (("WATER", "water"), ("STONE", "stone"), ("GRASS_TOP", "grass_top"), ("WHITE", "white")):
-        o += ["#[rustfmt::skip]", f"pub static {name}: FaceUv = {fmt_uv(blocks[key])};", ""]
+    o += ["#[rustfmt::skip]", "pub static LOG: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("log_1", "log_2", "log_3")) + "];", ""]
+    o += ["#[rustfmt::skip]", "pub static LEAVES: [FaceUv; 3] = [" + ", ".join(fmt_uv(blocks[k]) for k in ("leaves_1", "leaves_2", "leaves_3")) + "];", ""]
+    for key in ["water"] + list(GAME_BLOCKS):
+        o += ["#[rustfmt::skip]", f"pub static {key.upper()}: FaceUv = {fmt_uv(blocks[key])};", ""]
     o += ["pub struct Tuft {", "    pub verts: &'static [([f32; 3], [f32; 2])],", "    pub indices: &'static [u16],", "}", "",
           "/// Grass/flower tuft cards (far-LOD models), origin at the base centre.", "#[rustfmt::skip]", f"pub static TUFTS: [Tuft; {len(tufts)}] = ["]
     for n, verts, idx in tufts:

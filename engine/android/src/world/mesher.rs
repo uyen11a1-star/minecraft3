@@ -1,6 +1,6 @@
 //! Turns a chunk into triangles: hidden faces are culled, every vertex gets a colour with directional
 //! shading and ambient occlusion baked in.
-use super::block::{Block, Face};
+use super::block::Block;
 use super::chunk::{Chunk, CH, CS};
 use super::noise::{hash2, rand01, value_noise};
 use crate::assets::{self, FaceUv};
@@ -65,14 +65,14 @@ impl View<'_> {
 }
 
 /// (normal, u axis, v axis, face kind, directional shade). u × v = normal, so quads are counter-clockwise.
-type FaceDef = ([i32; 3], [i32; 3], [i32; 3], Face, f32);
+type FaceDef = ([i32; 3], [i32; 3], [i32; 3], f32);
 const FACES: [FaceDef; 6] = [
-    ([1, 0, 0], [0, 0, -1], [0, 1, 0], Face::Side, 0.78),
-    ([-1, 0, 0], [0, 0, 1], [0, 1, 0], Face::Side, 0.70),
-    ([0, 1, 0], [1, 0, 0], [0, 0, -1], Face::Top, 1.00),
-    ([0, -1, 0], [1, 0, 0], [0, 0, 1], Face::Bottom, 0.50),
-    ([0, 0, 1], [1, 0, 0], [0, 1, 0], Face::Side, 0.88),
-    ([0, 0, -1], [-1, 0, 0], [0, 1, 0], Face::Side, 0.82),
+    ([1, 0, 0], [0, 0, -1], [0, 1, 0], 0.78),
+    ([-1, 0, 0], [0, 0, 1], [0, 1, 0], 0.70),
+    ([0, 1, 0], [1, 0, 0], [0, 0, -1], 1.00),
+    ([0, -1, 0], [1, 0, 0], [0, 0, 1], 0.50),
+    ([0, 0, 1], [1, 0, 0], [0, 1, 0], 0.88),
+    ([0, 0, -1], [-1, 0, 0], [0, 1, 0], 0.82),
 ];
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
 const AO: [f32; 4] = [0.50, 0.68, 0.84, 1.00];
@@ -119,15 +119,30 @@ fn sand_variant(wx: i32, wz: i32) -> usize {
     }
 }
 
-/// Atlas UVs of one block face. Dirt variants differ per block; logs and leaves use a white tile + vertex colour.
-fn block_uv(block: Block, face: Face, wx: i32, wy: i32, wz: i32) -> &'static FaceUv {
+/// Atlas UVs of one block. Dirt, logs and leaves pick one of three variants per block.
+fn block_uv(block: Block, wx: i32, wy: i32, wz: i32) -> &'static FaceUv {
+    let pick = |salt: u32| (hash2(wx.wrapping_mul(31) ^ wy, wz, salt) % 3) as usize;
     match block {
-        Block::Grass if face == Face::Top => &assets::GRASS_TOP,
-        Block::Grass | Block::Dirt => &assets::DIRT[(hash2(wx.wrapping_mul(31) ^ wy, wz, 0xD1A7) % 3) as usize],
+        Block::Air | Block::Stone => &assets::STONE,
+        Block::Grass => &assets::GRASS,
+        Block::SnowGrass => &assets::SNOW_GRASS,
+        Block::Dirt => &assets::DIRT[pick(0xD1A7)],
+        Block::Bedrock => &assets::BEDROCK,
         Block::Sand => &assets::SAND[sand_variant(wx, wz)],
+        Block::Gravel => &assets::GRAVEL,
+        Block::Clay => &assets::CLAY,
+        Block::Snow => &assets::SNOW,
         Block::Water => &assets::WATER,
-        Block::Stone => &assets::STONE,
-        Block::Log | Block::Leaves | Block::Air => &assets::WHITE,
+        Block::Log => &assets::LOG[pick(0x106)],
+        Block::Leaves => &assets::LEAVES[pick(0x1EAF)],
+        Block::Coal => &assets::COAL,
+        Block::Copper => &assets::COPPER,
+        Block::Iron => &assets::IRON,
+        Block::Gold => &assets::GOLD,
+        Block::Diamond => &assets::DIAMOND,
+        Block::Redstone => &assets::REDSTONE,
+        Block::Lapis => &assets::LAPIS,
+        Block::Emerald => &assets::EMERALD,
     }
 }
 
@@ -206,11 +221,7 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                 let p = [x as i32, y as i32, z as i32];
                 let var = 0.88 + 0.12 * rand01(hash2(ox + p[0] * 7 + p[1] * 131, oz + p[2] * 13 + p[1] * 17, 0xC0FFEE));
                 let water_top_open = block == Block::Water && view.get(p[0], p[1] + 1, p[2]) != Block::Water;
-                let tint_base = match block {
-                    Block::Log | Block::Leaves => Some(block),
-                    _ => None,
-                };
-                for (fi, (n, u, w, face, shade)) in FACES.into_iter().enumerate() {
+                for (fi, (n, u, w, shade)) in FACES.into_iter().enumerate() {
                     let nbk = view.get(p[0] + n[0], p[1] + n[1], p[2] + n[2]);
                     if !face_visible(block, nbk) {
                         continue;
@@ -222,13 +233,12 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                         }
                     }
                     let base = mesh.verts.len() as u32;
-                    let uvs = block_uv(block, face, ox + p[0], p[1], oz + p[2]);
+                    let uvs = block_uv(block, ox + p[0], p[1], oz + p[2]);
                     for (i, (su, sv)) in CORNERS.iter().enumerate() {
                         let mut pos = [0.0f32; 3];
                         for (k, slot) in pos.iter_mut().enumerate() {
                             *slot = p[k] as f32 + 0.5 + 0.5 * (n[k] + u[k] * su + w[k] * sv) as f32;
                         }
-                        let src = tint_base.map_or([1.0; 3], |b| b.color(face));
                         if water_top_open && pos[1] > p[1] as f32 + 0.99 {
                             pos[1] = p[1] as f32 + WATER_LEVEL;
                         }
@@ -249,7 +259,7 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                         let k = shade * AO[ao[i]] * var * lit;
                         mesh.verts.push(Vertex {
                             pos,
-                            color: [src[0] * k, src[1] * k, src[2] * k],
+                            color: [k, k, k],
                             uv: uvs[fi][i],
                         });
                     }
@@ -422,7 +432,30 @@ mod tests {
             assert!(t.indices.iter().all(|&i| (i as usize) < t.verts.len()));
             assert_eq!(t.indices.len() % 3, 0);
         }
-        for f in assets::DIRT.iter().chain(assets::SAND.iter()) {
+        let singles = [
+            &assets::WATER,
+            &assets::GRASS,
+            &assets::SNOW_GRASS,
+            &assets::STONE,
+            &assets::BEDROCK,
+            &assets::GRAVEL,
+            &assets::CLAY,
+            &assets::SNOW,
+            &assets::COAL,
+            &assets::COPPER,
+            &assets::IRON,
+            &assets::GOLD,
+            &assets::DIAMOND,
+            &assets::REDSTONE,
+            &assets::LAPIS,
+            &assets::EMERALD,
+        ];
+        let all = assets::DIRT
+            .iter()
+            .chain(assets::SAND.iter())
+            .chain(assets::LOG.iter())
+            .chain(assets::LEAVES.iter());
+        for f in all.chain(singles) {
             assert!(f.iter().flatten().flatten().all(|t| (0.0..=1.0).contains(t)));
         }
     }
