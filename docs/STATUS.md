@@ -73,3 +73,16 @@ animation speed and opacity in `shaders/water.frag`. Shadows are static (fixed s
 Not placed in the world yet (assets exist): lava, obsidian, cobblestone, planks, crafting table, furnace, chest, torch, glass, ice, sapling,
 sugar cane, cactus, break-crack textures, particles, item/tool icons, drop models. They need caves, interaction and inventory first.
 
+
+## Milestone 02e — sky, clouds, live lighting (first pass)
+| Item | State |
+|---|---|
+| Sky pass: fullscreen triangle after the opaque terrain (early-z skips covered pixels): gradient sky, dawn/dusk glow, sun, moon, stars, one lit cloud layer | written |
+| Terrain/water: sun + skylight + moon lighting from vertex channels (g = sun visibility, b = AO), cloud shadows on the ground, distance haze in the sky's horizon colour | written |
+| Water: sky and cloud reflection, fresnel, sun glint, ripple normals | written |
+| Shaders compile through naga in `build.rs` (shared code via `#include "common.glsl"`); 27 host unit tests | passed |
+| On a real phone | NOT yet |
+
+Knobs: `shaders/common.glsl` (CLOUD_H, FOG_START/END, SUN_GAIN, CLOUD_SHADOW, cloud scale in `cloud_field`), `src/sky.rs` (DAY_CYCLE, DAY_LENGTH_SECS, CLOUD_COVER).
+Vertex colour is now r = legacy brightness, g = sun visibility, b = AO x variation (see `visibility()` in `world/mesher.rs`).
+Limit: baked shadows still point at the fixed sun, so DAY_CYCLE is off by default.

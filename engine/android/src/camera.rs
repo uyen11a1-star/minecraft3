@@ -1,5 +1,8 @@
 use glam::{Mat4, Vec2, Vec3};
 
+/// Near plane distance (also used to recover the eye position from the inverse view-projection).
+pub const NEAR: f32 = 0.1;
+
 /// First-person camera. Yaw 0 looks toward -Z.
 pub struct Camera {
     pub pos: Vec3,
@@ -40,7 +43,7 @@ impl Camera {
 
     /// Vulkan-correct projection (depth 0..1, Y flipped).
     pub fn projection(aspect: f32) -> Mat4 {
-        let mut p = Mat4::perspective_rh(70f32.to_radians(), aspect, 0.1, 200.0);
+        let mut p = Mat4::perspective_rh(70f32.to_radians(), aspect, NEAR, 200.0);
         p.y_axis.y *= -1.0;
         p
     }

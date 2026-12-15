@@ -2,6 +2,8 @@
 //! cube mesh drawn with push constants, 2 frames in flight, swapchain recreation.
 use super::mesh::Vertex;
 use crate::assets;
+use crate::camera::NEAR;
+use crate::sky;
 use ash::khr;
 use ash::vk;
 use glam::{Mat4, Vec3, Vec4};
@@ -22,7 +24,7 @@ impl<T> Ctx<T> for Result<T, vk::Result> {
 }
 
 const FRAMES: usize = 2;
-const PUSH_SIZE: u32 = 112; // mat4 + tint + params + params2 (see shaders/*.vert)
+const PUSH_SIZE: u32 = 128; // mat4 + camera + params + params2 + sun (see shaders/common.glsl)
 
 struct Core {
     instance: ash::Instance,
@@ -200,21 +202,32 @@ fn create_atlas(core: &Core, pool: vk::CommandPool) -> Res<(vk::Image, vk::Devic
     }
 }
 
-/// Push constants shared by all pipelines: mvp, tint, (time, chunk origin x/z), water frame UV size.
+/// Per-frame sky state sent with every draw.
+#[derive(Clone, Copy)]
+struct FrameSky {
+    cam: Vec3,
+    time: f32,
+    /// xyz: unit vector towards the sun, w: cloud cover.
+    sun: Vec4,
+}
+
+/// Push constants shared by all pipelines: mvp (the sky pass sends the inverse view-projection), camera position,
+/// (time, chunk origin x/z), water frame UV size, sun direction + cloud cover. Layout: shaders/common.glsl.
 fn push_draw_constants(
     dev: &ash::Device,
     cb: vk::CommandBuffer,
     layout: vk::PipelineLayout,
-    view_proj: Mat4,
+    mvp: Mat4,
     origin: Vec3,
-    time: f32,
+    sky: FrameSky,
 ) {
     let [fu, fv] = assets::WATER_FRAME_UV;
-    let mut pc = [0f32; 28];
-    pc[..16].copy_from_slice(&(view_proj * Mat4::from_translation(origin)).to_cols_array());
-    pc[16..20].copy_from_slice(&Vec4::ONE.to_array());
-    pc[20..24].copy_from_slice(&[time, origin.x, origin.z, 0.0]);
+    let mut pc = [0f32; 32];
+    pc[..16].copy_from_slice(&mvp.to_cols_array());
+    pc[16..20].copy_from_slice(&[sky.cam.x, sky.cam.y, sky.cam.z, 0.0]);
+    pc[20..24].copy_from_slice(&[sky.time, origin.x, origin.z, 0.0]);
     pc[24..28].copy_from_slice(&[fu, fv, 0.0, 0.0]);
+    pc[28..32].copy_from_slice(&sky.sun.to_array());
     // SAFETY: `pc` is plain f32 data and PUSH_SIZE equals its size in bytes.
     unsafe {
         let bytes = std::slice::from_raw_parts(pc.as_ptr() as *const u8, PUSH_SIZE as usize);
@@ -261,6 +274,7 @@ pub struct Renderer {
     render_pass: vk::RenderPass,
     pipeline_layout: vk::PipelineLayout,
     water_pipeline: vk::Pipeline,
+    sky_pipeline: vk::Pipeline,
     start: Instant,
     pipeline: vk::Pipeline,
     cmd_pool: vk::CommandPool,
@@ -778,6 +792,38 @@ impl Renderer {
                 .alpha_blend_op(vk::BlendOp::ADD)
                 .color_write_mask(vk::ColorComponentFlags::RGBA)];
             let water_blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&water_att);
+            // Sky: fullscreen triangle without vertex buffers, drawn after the opaque terrain; depth is exactly 1.0 and the
+            // test is LESS_OR_EQUAL, so early-z rejects every pixel terrain already covers.
+            let svs_code = ash::util::read_spv(&mut Cursor::new(
+                &include_bytes!(concat!(env!("OUT_DIR"), "/sky.vert.spv"))[..],
+            ))
+            .map_err(|e| format!("sky vert spv: {e}"))?;
+            let sfs_code = ash::util::read_spv(&mut Cursor::new(
+                &include_bytes!(concat!(env!("OUT_DIR"), "/sky.frag.spv"))[..],
+            ))
+            .map_err(|e| format!("sky frag spv: {e}"))?;
+            let svs = core
+                .device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&svs_code), None)
+                .ctx("sky vert module")?;
+            let sfs = core
+                .device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&sfs_code), None)
+                .ctx("sky frag module")?;
+            let sky_stages = [
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::VERTEX)
+                    .module(svs)
+                    .name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::FRAGMENT)
+                    .module(sfs)
+                    .name(c"main"),
+            ];
+            let sky_vin = vk::PipelineVertexInputStateCreateInfo::default();
+            let ds_sky = ds
+                .depth_write_enable(false)
+                .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
             let pci = [
                 vk::GraphicsPipelineCreateInfo::default()
                     .stages(&shader_stages)
@@ -805,13 +851,26 @@ impl Renderer {
                     .layout(pipeline_layout)
                     .render_pass(render_pass)
                     .subpass(0),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&sky_stages)
+                    .vertex_input_state(&sky_vin)
+                    .input_assembly_state(&ia)
+                    .viewport_state(&vp)
+                    .rasterization_state(&rs)
+                    .multisample_state(&ms)
+                    .depth_stencil_state(&ds_sky)
+                    .color_blend_state(&blend)
+                    .dynamic_state(&dynamic)
+                    .layout(pipeline_layout)
+                    .render_pass(render_pass)
+                    .subpass(0),
             ];
             let pipelines = core
                 .device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &pci, None)
                 .map_err(|(_, e)| format!("create_graphics_pipelines: {e:?}"))?;
-            let (pipeline, water_pipeline) = (pipelines[0], pipelines[1]);
-            for m in [vs, fs, wvs, wfs] {
+            let (pipeline, water_pipeline, sky_pipeline) = (pipelines[0], pipelines[1], pipelines[2]);
+            for m in [vs, fs, wvs, wfs, svs, sfs] {
                 core.device.destroy_shader_module(m, None);
             }
 
@@ -927,6 +986,7 @@ impl Renderer {
                 render_pass,
                 pipeline_layout,
                 water_pipeline,
+                sky_pipeline,
                 start: Instant::now(),
                 pipeline,
                 cmd_pool,
@@ -1108,6 +1168,17 @@ impl Renderer {
                 }],
             );
             let time = self.start.elapsed().as_secs_f32();
+            // Eye position: the centre of the near plane, pulled back by the near distance.
+            let inv_vp = view_proj.inverse();
+            let near_pt = inv_vp.project_point3(Vec3::ZERO);
+            let far_pt = inv_vp.project_point3(Vec3::new(0.0, 0.0, 1.0));
+            let cam = near_pt - (far_pt - near_pt).normalize_or_zero() * NEAR;
+            let sun = sky::sun_dir(time);
+            let frame_sky = FrameSky {
+                cam,
+                time,
+                sun: sun.extend(sky::CLOUD_COVER),
+            };
             for &(id, origin) in draws {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
                     continue;
@@ -1117,10 +1188,22 @@ impl Renderer {
                 }
                 dev.cmd_bind_vertex_buffers(cb, 0, &[m.buf], &[0]);
                 dev.cmd_bind_index_buffer(cb, m.buf, m.index_offset, vk::IndexType::UINT32);
-                push_draw_constants(dev, cb, self.pipeline_layout, view_proj, origin, time);
+                push_draw_constants(
+                    dev,
+                    cb,
+                    self.pipeline_layout,
+                    view_proj * Mat4::from_translation(origin),
+                    origin,
+                    frame_sky,
+                );
                 dev.cmd_draw_indexed(cb, m.index_count, 1, 0, 0, 0);
             }
+            // Sky and clouds fill what the terrain left empty.
+            dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
+            push_draw_constants(dev, cb, self.pipeline_layout, inv_vp, Vec3::ZERO, frame_sky);
+            dev.cmd_draw(cb, 3, 1, 0, 0);
             // Translucent water last, over everything opaque.
+
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.water_pipeline);
             for &(id, origin) in draws {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
@@ -1131,7 +1214,14 @@ impl Renderer {
                 }
                 dev.cmd_bind_vertex_buffers(cb, 0, &[m.buf], &[0]);
                 dev.cmd_bind_index_buffer(cb, m.buf, m.water_offset, vk::IndexType::UINT32);
-                push_draw_constants(dev, cb, self.pipeline_layout, view_proj, origin, time);
+                push_draw_constants(
+                    dev,
+                    cb,
+                    self.pipeline_layout,
+                    view_proj * Mat4::from_translation(origin),
+                    origin,
+                    frame_sky,
+                );
                 dev.cmd_draw_indexed(cb, m.water_count, 1, 0, 0, 0);
             }
             dev.cmd_end_render_pass(cb);
@@ -1193,6 +1283,7 @@ impl Drop for Renderer {
             }
             self.core.device.destroy_pipeline(self.pipeline, None);
             self.core.device.destroy_pipeline(self.water_pipeline, None);
+            self.core.device.destroy_pipeline(self.sky_pipeline, None);
             self.core.device.destroy_pipeline_layout(self.pipeline_layout, None);
             self.core.device.destroy_descriptor_pool(self.desc_pool, None);
             self.core.device.destroy_descriptor_set_layout(self.set_layout, None);

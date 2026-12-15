@@ -14,9 +14,18 @@ fn main() {
         ("cube.frag", ShaderStage::Fragment),
         ("water.vert", ShaderStage::Vertex),
         ("water.frag", ShaderStage::Fragment),
+        ("sky.vert", ShaderStage::Vertex),
+        ("sky.frag", ShaderStage::Fragment),
     ] {
         let path = Path::new("shaders").join(name);
         let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+        // naga has no #include: paste shaders/common.glsl in place of the include line.
+        let src = if src.contains("#include \"common.glsl\"") {
+            let common = fs::read_to_string("shaders/common.glsl").expect("read shaders/common.glsl");
+            src.replace("#include \"common.glsl\"", &common)
+        } else {
+            src
+        };
         let module = glsl::Frontend::default()
             .parse(&glsl::Options::from(stage), &src)
             .unwrap_or_else(|e| panic!("GLSL parse error in {name}: {e:?}"));

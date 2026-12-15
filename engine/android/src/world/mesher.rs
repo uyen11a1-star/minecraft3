@@ -85,6 +85,12 @@ const SHADOW: f32 = 0.55;
 const SUN_STEPS: usize = 24;
 const SUN_STEP: f32 = 0.6;
 
+/// Vertex colour channels: r = legacy baked brightness, g = sun visibility 0..1 (0 = shadowed, soft across a face),
+/// b = ambient occlusion x per-block variation. The shaders light the surface from g and b with the live sun.
+fn visibility(lit: f32) -> f32 {
+    ((lit - SHADOW) / (1.0 - SHADOW)).clamp(0.0, 1.0)
+}
+
 /// 1.0 if the chunk-local point `q` can see the sun, `SHADOW` if a block is in the way (trees, hills, overhangs).
 fn sun_light(v: &View, q: [f32; 3]) -> f32 {
     let mut p = q;
@@ -159,13 +165,15 @@ fn add_tuft(mesh: &mut ChunkMesh, view: &View, p: [i32; 3], wx: i32, wz: i32) {
         p[0] as f32 + 0.5 + r(0x11) * 0.5 - 0.25,
         p[2] as f32 + 0.5 + r(0x22) * 0.5 - 0.25,
     );
-    let shade = (0.88 + 0.12 * r(0x33)) * sun_light(view, [cx, p[1] as f32 + 1.1, cz]);
+    let var = 0.88 + 0.12 * r(0x33);
+    let lit = sun_light(view, [cx, p[1] as f32 + 1.1, cz]);
+    let shade = var * lit;
     let base = mesh.verts.len() as u32;
     for (v, uv) in tuft.verts {
         let (x, z) = (v[0] * scale, v[2] * scale);
         mesh.verts.push(Vertex {
             pos: [cx + x * c + z * s, p[1] as f32 + 1.0 + v[1] * scale, cz - x * s + z * c],
-            color: [shade; 3],
+            color: [shade, visibility(lit), var],
             uv: *uv,
         });
     }
@@ -259,7 +267,7 @@ pub fn build(chunk: &Chunk, nb: &Neighbors, cx: i32, cz: i32) -> ChunkMesh {
                         let k = shade * AO[ao[i]] * var * lit;
                         mesh.verts.push(Vertex {
                             pos,
-                            color: [k, k, k],
+                            color: [k, visibility(lit), AO[ao[i]] * var],
                             uv: uvs[fi][i],
                         });
                     }

@@ -3,6 +3,7 @@ mod assets;
 mod camera;
 mod input;
 mod renderer;
+mod sky;
 mod world;
 
 use camera::Camera;
