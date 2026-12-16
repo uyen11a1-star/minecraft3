@@ -90,10 +90,10 @@ class MainActivity : Activity() {
         panorama.setPlaying(target == Screen.TITLE)
     }
 
-    /** Profiling: while the FPS overlay is on, volume-up cycles shader switches (0 normal ... 4 all off, 5 half resolution). */
+    /** Profiling: while the FPS overlay is on, volume-up cycles shader switches (0 normal ... 4 all off, 5 half resolution, 6 no discard, 7 one texel, 8 constant colour). */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP && settings.showFps) {
-            debugMode = (debugMode + 1) % 6
+            debugMode = (debugMode + 1) % 9
             NativeBridge.setDebug(debugMode)
             game.setRenderScale(if (debugMode == 5) 0.5f else 1f)
             return true

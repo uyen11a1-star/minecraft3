@@ -9,8 +9,15 @@ layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform texture2D u_tex;
 layout(set = 0, binding = 1) uniform sampler u_samp;
 void main() {
-    vec4 t = texture(sampler2D(u_tex, u_samp), v_uv);
-    if (t.a < 0.5) {
+    if (dbg_on(32)) {
+        out_color = vec4(0.5, 0.6, 0.5, 1.0);
+        return;
+    }
+    vec4 t = texture(sampler2D(u_tex, u_samp), dbg_on(16) ? vec2(0.01) : v_uv);
+    if (dbg_on(16)) {
+        t.a = 1.0;
+    }
+    if (t.a < 0.5 && !dbg_on(8)) {
         discard;
     }
     if (dbg_on(2)) {

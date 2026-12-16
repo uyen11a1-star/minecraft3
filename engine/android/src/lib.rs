@@ -38,13 +38,17 @@ static N_DRAWS: AtomicU32 = AtomicU32::new(0);
 /// Profiling mode picked on the Kotlin side (0 = normal), see `debug_bits`.
 static DEBUG_MODE: AtomicU32 = AtomicU32::new(0);
 
-/// Shader switches for each profiling mode: 1 no clouds, 2 flat terrain lighting, 4 no per-vertex fog/cloud shadow.
+/// Shader switches for each profiling mode (mode 5 is half resolution, handled in Kotlin): 1 no clouds, 2 flat terrain
+/// lighting, 4 no per-vertex fog/cloud shadow, 8 no discard, 16 one fixed texel, 32 constant colour.
 fn debug_bits(mode: u32) -> u32 {
     match mode {
         1 => 1,
         2 => 2,
         3 => 4,
         4 => 7,
+        6 => 8,
+        7 => 16,
+        8 => 32,
         _ => 0,
     }
 }
