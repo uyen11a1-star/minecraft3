@@ -11,7 +11,7 @@ class Settings(context: Context) {
         get() = prefs.getInt("sens", 50)
         set(v) = prefs.edit().putInt("sens", v.coerceIn(0, 100)).apply()
 
-    /** 0 = LOW, 1 = BALANCED, 2 = HIGH. Stored now; applied when the renderer has quality tiers (Milestone 03). */
+    /** 0 = LOW (fixed 60% render resolution), 1 = BALANCED (adaptive resolution), 2 = HIGH (full resolution). */
     var quality: Int
         get() = prefs.getInt("quality", 1)
         set(v) = prefs.edit().putInt("quality", v.coerceIn(0, 2)).apply()

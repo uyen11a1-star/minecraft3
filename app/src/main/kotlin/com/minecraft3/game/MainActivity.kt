@@ -3,7 +3,6 @@ package com.minecraft3.game
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -29,7 +28,6 @@ class MainActivity : Activity() {
     private lateinit var settingsScreen: SettingsScreen
     private var screen = Screen.TITLE
     private var settingsReturn = Screen.TITLE
-    private var debugMode = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +46,7 @@ class MainActivity : Activity() {
         game = GameView(this)
         hud = HudView(this, onPause = { show(Screen.PAUSED) }, fpsProvider = { game.fps }, statsProvider = { game.stats })
         hud.showFps = settings.showFps
+        game.quality = settings.quality
 
         panorama = VideoPanorama(this, "panorama_loop.mp4")
         title = TitleScreen(
@@ -66,6 +65,7 @@ class MainActivity : Activity() {
             this, settings,
             onSensitivity = { NativeBridge.setSensitivity(settings.sensitivityFactor()) },
             onShowFps = { hud.showFps = it },
+            onQuality = { game.quality = it },
             onDone = { show(settingsReturn) },
         )
 
@@ -88,18 +88,6 @@ class MainActivity : Activity() {
         title.visibility = if (target == Screen.TITLE) View.VISIBLE else View.GONE
         settingsScreen.visibility = if (target == Screen.SETTINGS) View.VISIBLE else View.GONE
         panorama.setPlaying(target == Screen.TITLE)
-    }
-
-    /** Profiling: while the FPS overlay is on, volume up/down cycles shader switches (0 normal ... 4 all off, 5 half resolution, 6 no discard, 7 one texel, 8 constant colour, 9 no sky, 10 no water, 11 no terrain, 12 flat water). */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && settings.showFps) {
-            val step = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else 12
-            debugMode = (debugMode + step) % 13
-            NativeBridge.setDebug(debugMode)
-            game.setRenderScale(if (debugMode == 5) 0.5f else 1f)
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
     }
 
     @Deprecated("Deprecated in Java")

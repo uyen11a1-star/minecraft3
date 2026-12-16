@@ -19,6 +19,66 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
     @Volatile var stats = ""
         private set
 
+    /**
+     * 0 = LOW (fixed 60% resolution), 1 = BALANCED (starts at full resolution and steps down while FPS stays low),
+     * 2 = HIGH (always full resolution).
+     */
+    var quality = 1
+        set(v) {
+            field = v
+            samples = 0
+            lowSamples = 0
+            stepIdx = 0
+            applyScale(if (v == 0) STEPS.last() else 1f)
+        }
+    private var stepIdx = 0
+    private var samples = 0
+    private var lowSamples = 0
+    private var pendingScale = 1f
+
+    /** Called every 0.5 s from the render thread. */
+    private fun adapt(fps: Int) {
+        if (quality != 1) return
+        if (++samples < 12) return // let the world load before judging
+        if (fps < LOW_FPS && stepIdx < STEPS.lastIndex) {
+            if (++lowSamples >= 4) {
+                lowSamples = 0
+                samples = 6 // wait about 3 s before the next step
+                stepIdx++
+                applyScale(STEPS[stepIdx])
+            }
+        } else {
+            lowSamples = 0
+        }
+    }
+
+    /** Renders into a smaller buffer that the system scales up; 1f restores full size. Touches stay in view pixels. */
+    private fun applyScale(scale: Float) {
+        post {
+            if (width == 0 || height == 0) {
+                pendingScale = scale // not laid out yet, applied in onSizeChanged
+            } else if (scale >= 1f) {
+                holder.setSizeFromLayout()
+            } else {
+                holder.setFixedSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && pendingScale < 1f) {
+            val s = pendingScale
+            pendingScale = 1f
+            applyScale(s)
+        }
+    }
+
+    private companion object {
+        val STEPS = floatArrayOf(1f, 0.85f, 0.7f, 0.6f)
+        const val LOW_FPS = 28
+    }
+
     init {
         holder.addCallback(this)
     }
@@ -28,24 +88,14 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
     }
 
     override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
-        NativeBridge.surfaceChanged(width, height)
+        // Touches arrive in view pixels, so tell the input code the view width even when the buffer is smaller.
+        NativeBridge.surfaceChanged(this.width, this.height)
         startThread()
     }
 
     override fun surfaceDestroyed(h: SurfaceHolder) {
         stopThread()
         NativeBridge.surfaceDestroyed()
-    }
-
-    /** Profiling only: renders into a smaller buffer (the system scales it up); 1f restores full size. */
-    fun setRenderScale(scale: Float) {
-        post {
-            if (scale >= 1f) {
-                holder.setSizeFromLayout()
-            } else {
-                holder.setFixedSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
-            }
-        }
     }
 
     fun onResumeView() {
@@ -56,7 +106,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
 
     @Synchronized private fun startThread() {
         if (thread?.isAlive == true) return
-        thread = RenderThread { f, s -> fps = f; stats = s }.also { it.start() }
+        thread = RenderThread { f, s ->
+            fps = f
+            stats = s
+            adapt(f)
+        }.also { it.start() }
     }
 
     @Synchronized private fun stopThread() {

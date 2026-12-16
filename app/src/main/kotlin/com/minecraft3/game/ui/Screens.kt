@@ -74,6 +74,7 @@ class SettingsScreen(
     private val settings: Settings,
     private val onSensitivity: (Int) -> Unit,
     private val onShowFps: (Boolean) -> Unit,
+    private val onQuality: (Int) -> Unit,
     onDone: () -> Unit,
 ) : FrameLayout(context) {
     init {
@@ -88,6 +89,7 @@ class SettingsScreen(
         col.addGap(4, PixelButton(context, "Chất lượng: ${Settings.QUALITY_NAMES[settings.quality]}") { b ->
             settings.quality = (settings.quality + 1) % 3
             b.label = "Chất lượng: ${Settings.QUALITY_NAMES[settings.quality]}"
+            onQuality(settings.quality)
         })
         col.addGap(4, PixelSlider(context, 4, 16, settings.renderDistance, { "Tầm nhìn: $it chunk" }) {
             settings.renderDistance = it

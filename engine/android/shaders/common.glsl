@@ -8,11 +8,6 @@ layout(push_constant) uniform PC {
     vec4 sun;     // xyz: unit vector towards the sun, w: cloud cover 0..1
 } pc;
 
-// Profiling switches (bit mask sent in params2.z): 1 no clouds, 2 flat terrain lighting, 4 no per-vertex fog/cloud shadow,
-// 8 no alpha-test discard, 16 terrain samples one fixed texel, 32 terrain outputs a constant colour, 64 flat water.
-// CPU-side (vulkan.rs) bits 128 / 256 / 512 skip the sky / water / terrain draws.
-bool dbg_on(int bit) { return (int(pc.params2.z + 0.5) & bit) != 0; }
-
 // ---------------------------------------------------------------- tuning knobs
 const float CLOUD_H = 100.0;     // cloud layer height (blocks)
 const float FOG_START = 38.0;    // distance where haze starts

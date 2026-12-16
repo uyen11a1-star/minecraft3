@@ -14,11 +14,6 @@ void main() {
     v_color = in_color;
     v_uv = in_uv;
     v_wpos = wp;
-    if (dbg_on(4)) {
-        v_fog = vec4(0.0);
-        v_cs = 0.0;
-    } else {
-        v_fog = fog_at(wp);
-        v_cs = cloud_shadow(wp);
-    }
+    v_fog = fog_at(wp);
+    v_cs = cloud_shadow(wp);
 }
