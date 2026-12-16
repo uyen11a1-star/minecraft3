@@ -35,7 +35,7 @@ void main() {
     vec3 sunC = sun_color(h);
 
     // clouds: one flat layer, lit from the sun side, thick parts grey underneath, silver edges
-    if (dir.y > 0.005) {
+    if (dir.y > 0.005 && !dbg_on(1)) {
         float tt = (CLOUD_H - cam.y) / dir.y;
         vec2 wp = cam.xz + dir.xz * tt;
         float n0 = cloud_field(wp, t);

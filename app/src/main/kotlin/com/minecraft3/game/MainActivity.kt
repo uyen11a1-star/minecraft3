@@ -3,6 +3,7 @@ package com.minecraft3.game
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -28,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var settingsScreen: SettingsScreen
     private var screen = Screen.TITLE
     private var settingsReturn = Screen.TITLE
+    private var debugMode = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +88,17 @@ class MainActivity : Activity() {
         title.visibility = if (target == Screen.TITLE) View.VISIBLE else View.GONE
         settingsScreen.visibility = if (target == Screen.SETTINGS) View.VISIBLE else View.GONE
         panorama.setPlaying(target == Screen.TITLE)
+    }
+
+    /** Profiling: while the FPS overlay is on, volume-up cycles shader switches (0 normal ... 4 all off, 5 half resolution). */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP && settings.showFps) {
+            debugMode = (debugMode + 1) % 6
+            NativeBridge.setDebug(debugMode)
+            game.setRenderScale(if (debugMode == 5) 0.5f else 1f)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     @Deprecated("Deprecated in Java")

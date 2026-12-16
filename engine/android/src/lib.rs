@@ -35,6 +35,19 @@ static T_UPDATE: AtomicU32 = AtomicU32::new(0);
 static T_VISIBLE: AtomicU32 = AtomicU32::new(0);
 static T_RENDER: AtomicU32 = AtomicU32::new(0);
 static N_DRAWS: AtomicU32 = AtomicU32::new(0);
+/// Profiling mode picked on the Kotlin side (0 = normal), see `debug_bits`.
+static DEBUG_MODE: AtomicU32 = AtomicU32::new(0);
+
+/// Shader switches for each profiling mode: 1 no clouds, 2 flat terrain lighting, 4 no per-vertex fog/cloud shadow.
+fn debug_bits(mode: u32) -> u32 {
+    match mode {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 7,
+        _ => 0,
+    }
+}
 /// GPU ms per pass (f32 bits): opaque, sky, water.
 static G_PASS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
@@ -154,6 +167,8 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeFrame(_env: J
     // No physics yet: the eye glides over the terrain surface.
     let ground = e.world.ground_height(e.camera.pos.x, e.camera.pos.z) + EYE_HEIGHT;
     e.camera.pos.y += (ground - e.camera.pos.y) * (1.0 - (-12.0 * dt).exp());
+    e.renderer
+        .set_debug_bits(debug_bits(DEBUG_MODE.load(Ordering::Relaxed)));
     let t0 = Instant::now();
     e.world.update(e.camera.pos, STREAM_BUDGET, &mut e.renderer);
     let t1 = Instant::now();
@@ -191,12 +206,13 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeStats(
         "gpu n/a".to_string()
     };
     let text = format!(
-        "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks\n{}",
+        "upd {:.1} vis {:.1} rnd {:.1} ms | {} chunks\n{}\ndbg {}",
         ms(&T_UPDATE),
         ms(&T_VISIBLE),
         ms(&T_RENDER),
         N_DRAWS.load(Ordering::Relaxed),
-        gpu_line
+        gpu_line,
+        DEBUG_MODE.load(Ordering::Relaxed)
     );
     env.new_string(text)
         .map(|j| j.into_raw())
@@ -228,4 +244,10 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSetSensitivit
 ) {
     // Clamp so a bad value can never make the camera uncontrollable.
     LOOK_SENS.store(value.clamp(0.1, 3.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Profiling mode from the Kotlin side (volume-up cycles it while the FPS overlay is on).
+#[no_mangle]
+pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSetDebug(_env: JNIEnv, _class: JClass, mode: jint) {
+    DEBUG_MODE.store(mode.max(0) as u32, Ordering::Relaxed);
 }

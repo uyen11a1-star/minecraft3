@@ -13,6 +13,10 @@ void main() {
     if (t.a < 0.5) {
         discard;
     }
+    if (dbg_on(2)) {
+        out_color = vec4(t.rgb * 0.8, 1.0);
+        return;
+    }
     // Face normal from screen derivatives, flipped to face the camera (every visible face does).
     vec3 c = cross(dFdx(v_wpos), dFdy(v_wpos));
     float l = dot(c, c);

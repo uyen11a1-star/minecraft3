@@ -209,6 +209,8 @@ struct FrameSky {
     time: f32,
     /// xyz: unit vector towards the sun, w: cloud cover.
     sun: Vec4,
+    /// Profiling switches (bit mask as f32), see `dbg_on` in shaders/common.glsl.
+    debug: f32,
 }
 
 /// Push constants shared by all pipelines: mvp (the sky pass sends the inverse view-projection), camera position,
@@ -226,7 +228,7 @@ fn push_draw_constants(
     pc[..16].copy_from_slice(&mvp.to_cols_array());
     pc[16..20].copy_from_slice(&[sky.cam.x, sky.cam.y, sky.cam.z, 0.0]);
     pc[20..24].copy_from_slice(&[sky.time, origin.x, origin.z, 0.0]);
-    pc[24..28].copy_from_slice(&[fu, fv, 0.0, 0.0]);
+    pc[24..28].copy_from_slice(&[fu, fv, sky.debug, 0.0]);
     pc[28..32].copy_from_slice(&sky.sun.to_array());
     // SAFETY: `pc` is plain f32 data and PUSH_SIZE equals its size in bytes.
     unsafe {
@@ -302,6 +304,7 @@ pub struct Renderer {
     ts_written: [bool; FRAMES],
     /// Smoothed GPU milliseconds: opaque, sky, water.
     gpu_ms: [f32; 3],
+    debug_bits: u32,
 }
 
 fn find_memory(core: &Core, bits: u32, flags: vk::MemoryPropertyFlags) -> Res<u32> {
@@ -1050,6 +1053,7 @@ impl Renderer {
                 ts_mask,
                 ts_written: [false; FRAMES],
                 gpu_ms: [0.0; 3],
+                debug_bits: 0,
             })
         }
     }
@@ -1061,6 +1065,11 @@ impl Renderer {
     /// Smoothed GPU milliseconds per pass (opaque, sky, water); all zero when timestamps are unsupported.
     pub fn gpu_ms(&self) -> [f32; 3] {
         self.gpu_ms
+    }
+
+    /// Profiling switches that turn expensive shader parts off (0 = normal rendering).
+    pub fn set_debug_bits(&mut self, bits: u32) {
+        self.debug_bits = bits;
     }
 
     pub fn aspect(&self) -> f32 {
@@ -1250,6 +1259,7 @@ impl Renderer {
                 cam,
                 time,
                 sun: sun.extend(sky::CLOUD_COVER),
+                debug: self.debug_bits as f32,
             };
             for &(id, origin) in draws {
                 let Some(Some(m)) = self.meshes.get(id.0) else {

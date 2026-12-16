@@ -8,6 +8,9 @@ layout(push_constant) uniform PC {
     vec4 sun;     // xyz: unit vector towards the sun, w: cloud cover 0..1
 } pc;
 
+// Profiling switches (bit mask sent in params2.z): 1 no clouds, 2 flat terrain lighting, 4 no per-vertex fog/cloud shadow.
+bool dbg_on(int bit) { return (int(pc.params2.z + 0.5) & bit) != 0; }
+
 // ---------------------------------------------------------------- tuning knobs
 const float CLOUD_H = 100.0;     // cloud layer height (blocks)
 const float FOG_START = 38.0;    // distance where haze starts

@@ -37,6 +37,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback 
         NativeBridge.surfaceDestroyed()
     }
 
+    /** Profiling only: renders into a smaller buffer (the system scales it up); 1f restores full size. */
+    fun setRenderScale(scale: Float) {
+        post {
+            if (scale >= 1f) {
+                holder.setSizeFromLayout()
+            } else {
+                holder.setFixedSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+            }
+        }
+    }
+
     fun onResumeView() {
         if (holder.surface.isValid) startThread()
     }

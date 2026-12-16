@@ -15,6 +15,7 @@ object NativeBridge {
     @JvmStatic private external fun nativeSurfaceDestroyed()
     @JvmStatic private external fun nativeFrame()
     @JvmStatic private external fun nativeStats(): String
+    @JvmStatic private external fun nativeSetDebug(mode: Int)
     @JvmStatic private external fun nativeSetSensitivity(value: Float)
     @JvmStatic private external fun nativeTouch(action: Int, pointerId: Int, x: Float, y: Float)
 
@@ -23,6 +24,7 @@ object NativeBridge {
     fun surfaceDestroyed() = nativeSurfaceDestroyed()
     fun frame() = nativeFrame()
     fun stats(): String = nativeStats()
+    fun setDebug(mode: Int) = nativeSetDebug(mode)
     fun setSensitivity(value: Float) = nativeSetSensitivity(value)
     fun touch(action: Int, pointerId: Int, x: Float, y: Float) = nativeTouch(action, pointerId, x, y)
 }
