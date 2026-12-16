@@ -1261,7 +1261,8 @@ impl Renderer {
                 sun: sun.extend(sky::CLOUD_COVER),
                 debug: self.debug_bits as f32,
             };
-            for &(id, origin) in draws {
+            let opaque_n = if self.debug_bits & 512 != 0 { 0 } else { draws.len() };
+            for &(id, origin) in draws.iter().take(opaque_n) {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
                     continue;
                 };
@@ -1282,13 +1283,16 @@ impl Renderer {
             }
             stamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, 1);
             // Sky and clouds fill what the terrain left empty.
-            dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
-            push_draw_constants(dev, cb, self.pipeline_layout, inv_vp, Vec3::ZERO, frame_sky);
-            dev.cmd_draw(cb, 3, 1, 0, 0);
+            if self.debug_bits & 128 == 0 {
+                dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
+                push_draw_constants(dev, cb, self.pipeline_layout, inv_vp, Vec3::ZERO, frame_sky);
+                dev.cmd_draw(cb, 3, 1, 0, 0);
+            }
             stamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, 2);
             // Translucent water last, over everything opaque, far to near for correct blending.
             dev.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.water_pipeline);
-            for &(id, origin) in draws.iter().rev() {
+            let water_n = if self.debug_bits & 256 != 0 { 0 } else { draws.len() };
+            for &(id, origin) in draws.iter().rev().take(water_n) {
                 let Some(Some(m)) = self.meshes.get(id.0) else {
                     continue;
                 };

@@ -9,6 +9,10 @@ layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform texture2D u_tex;
 layout(set = 0, binding = 1) uniform sampler u_samp;
 void main() {
+    if (dbg_on(64)) {
+        out_color = vec4(0.1, 0.3, 0.6, 0.6);
+        return;
+    }
     float f = mod(floor(pc.params.x * 8.0), 16.0);
     vec2 off = vec2(mod(f, 8.0), floor(f / 8.0)) * pc.params2.xy;
     vec4 t = texture(sampler2D(u_tex, u_samp), v_uv + off);

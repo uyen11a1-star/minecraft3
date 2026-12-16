@@ -39,7 +39,8 @@ static N_DRAWS: AtomicU32 = AtomicU32::new(0);
 static DEBUG_MODE: AtomicU32 = AtomicU32::new(0);
 
 /// Shader switches for each profiling mode (mode 5 is half resolution, handled in Kotlin): 1 no clouds, 2 flat terrain
-/// lighting, 4 no per-vertex fog/cloud shadow, 8 no discard, 16 one fixed texel, 32 constant colour.
+/// lighting, 4 no per-vertex fog/cloud shadow, 8 no discard, 16 one fixed texel, 32 constant colour, 64 flat water,
+/// 128 skip sky draw, 256 skip water draw, 512 skip terrain draw.
 fn debug_bits(mode: u32) -> u32 {
     match mode {
         1 => 1,
@@ -49,6 +50,10 @@ fn debug_bits(mode: u32) -> u32 {
         6 => 8,
         7 => 16,
         8 => 32,
+        9 => 128,
+        10 => 256,
+        11 => 512,
+        12 => 64,
         _ => 0,
     }
 }

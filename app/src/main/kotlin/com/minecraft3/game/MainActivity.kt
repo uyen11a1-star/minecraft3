@@ -90,10 +90,11 @@ class MainActivity : Activity() {
         panorama.setPlaying(target == Screen.TITLE)
     }
 
-    /** Profiling: while the FPS overlay is on, volume-up cycles shader switches (0 normal ... 4 all off, 5 half resolution, 6 no discard, 7 one texel, 8 constant colour). */
+    /** Profiling: while the FPS overlay is on, volume up/down cycles shader switches (0 normal ... 4 all off, 5 half resolution, 6 no discard, 7 one texel, 8 constant colour, 9 no sky, 10 no water, 11 no terrain, 12 flat water). */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP && settings.showFps) {
-            debugMode = (debugMode + 1) % 9
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && settings.showFps) {
+            val step = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else 12
+            debugMode = (debugMode + step) % 13
             NativeBridge.setDebug(debugMode)
             game.setRenderScale(if (debugMode == 5) 0.5f else 1f)
             return true
