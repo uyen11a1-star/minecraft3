@@ -126,7 +126,7 @@ fn sand_variant(wx: i32, wz: i32) -> usize {
 }
 
 /// Atlas UVs of one block. Dirt, logs and leaves pick one of three variants per block.
-fn block_uv(block: Block, wx: i32, wy: i32, wz: i32) -> &'static FaceUv {
+pub(super) fn block_uv(block: Block, wx: i32, wy: i32, wz: i32) -> &'static FaceUv {
     let pick = |salt: u32| (hash2(wx.wrapping_mul(31) ^ wy, wz, salt) % 3) as usize;
     match block {
         Block::Air | Block::Stone => &assets::STONE,

@@ -27,6 +27,8 @@ struct Engine {
 /// Seed of the test world, chunk streaming radius (in chunks) and per-frame time budget for streaming.
 const WORLD_SEED: u32 = 0x2026_1214;
 const VIEW_RADIUS: i32 = 6;
+/// Distant terrain reaches this many chunks out.
+const LOD_RADIUS: i32 = 19;
 const STREAM_BUDGET: Duration = Duration::from_millis(4);
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -99,7 +101,7 @@ pub extern "system" fn Java_com_minecraft3_game_NativeBridge_nativeSurfaceCreate
     };
     match Renderer::new(ptr, owner) {
         Ok(renderer) => {
-            let world = World::new(WORLD_SEED, VIEW_RADIUS);
+            let world = World::with_lod(WORLD_SEED, VIEW_RADIUS, LOD_RADIUS);
             let mut camera = Camera::new();
             camera.pos = world.spawn_point();
             *lock() = Some(Engine {

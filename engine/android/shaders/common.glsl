@@ -10,8 +10,8 @@ layout(push_constant) uniform PC {
 
 // ---------------------------------------------------------------- tuning knobs
 const float CLOUD_H = 100.0;     // cloud layer height (blocks)
-const float FOG_START = 38.0;    // distance where haze starts
-const float FOG_END = 108.0;     // distance where terrain is fully haze (a bit past the chunk radius)
+const float FOG_START = 64.0;    // distance where haze starts
+const float FOG_END = 250.0;     // distance where terrain is fully haze (inside the distant terrain range)
 const float SUN_GAIN = 0.78;     // strength of direct sunlight
 const float CLOUD_SHADOW = 0.55; // how dark a cloud shadow is on the ground (0..1)
 
